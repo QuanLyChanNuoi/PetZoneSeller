@@ -10,7 +10,7 @@ on:
       release_tag:
         description: "Tag cho Release khi chạy tay (vd v1.0.0)"
         type: string
-        default: "v2.2.1"
+        default: "v2.3.0"
   push:
     tags:
       - "v*"
@@ -67,7 +67,7 @@ jobs:
       - name: Tải bộ cài lên artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GoSellerMienPhi-Setup
+          name: PetZoneSeller-Setup
           path: installer/*.exe
           if-no-files-found: error
 
@@ -76,12 +76,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
-          name: GoSeller miễn phí ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          name: PetZoneSeller ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
           files: installer/*.exe
           body: |
-            Bản cài đặt PC **GoSeller miễn phí** (quản lý bán hàng đa kênh, chạy offline).
+            Bản cài đặt PC **PetZoneSeller** (quản lý bán hàng đa kênh, chạy offline). Từ v2.3.0, ứng dụng đổi tên từ GoSeller miễn phí thành PetZoneSeller.
 
-            - Tải file `GoSellerMienPhi-Setup-*.exe` bên dưới và chạy để cài.
+            - Tải file `PetZoneSeller-Setup-*.exe` bên dưới và chạy để cài.
             - Cài cho người dùng hiện tại, không cần quyền admin, tự tạo biểu tượng ngoài Desktop.
-            - Dữ liệu lưu trên máy tại `%APPDATA%\GoSellerMienPhi\data.db`.
+            - Dữ liệu lưu trên máy tại `%APPDATA%\PetZoneSeller\data.db`; dữ liệu của bản cũ (GoSeller miễn phí) sẽ tự động sao chép sang ở lần chạy đầu tiên. Cài đè bản mới giữ nguyên dữ liệu.
             - App không lưu mật khẩu/cookie/token của sàn; thao tác trên sàn do bạn tự xác nhận trên Seller Centre chính thức.
