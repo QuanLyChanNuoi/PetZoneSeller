@@ -28,8 +28,42 @@ from . import (ai_assist, groq_ai, image_tools, logic, shop_browser,
                update_check)
 from .db import Database, default_data_dir
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 APP_TITLE = f"GoSeller miễn phí {VERSION} — Quản lý bán hàng đa kênh"
+
+
+class ToolTip:
+    """Tooltip nhỏ cho nút biểu tượng (Tkinter không có sẵn)."""
+
+    def __init__(self, widget, text):
+        self.widget = widget
+        self.text = text
+        self.tip = None
+        widget.bind("<Enter>", self._show, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _show(self, _event=None):
+        if self.tip is not None or not self.text:
+            return
+        x = self.widget.winfo_rootx() + 8
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        self.tip.wm_geometry(f"+{x}+{y}")
+        tk.Label(self.tip, text=self.text, bg="#111827", fg="white",
+                 font=("Segoe UI", 8), padx=7, pady=3,
+                 wraplength=320, justify="left").pack()
+
+    def _hide(self, _event=None):
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
+
+
+def add_tooltip(widget, text):
+    widget._tooltip = ToolTip(widget, text)
+    return widget
 
 
 class CrudTab(ttk.Frame):
@@ -4918,10 +4952,25 @@ class DashboardTab(ttk.Frame):
 
 
 class App(tk.Tk):
+    # Màu nhận diện theo sàn (chỉ là màu khối chữ, không dùng logo sàn).
     PLATFORM_COLORS = {
         "Shopee": "#ee4d2d", "TikTok Shop": "#161823",
-        "Lazada": "#0f146d", "Tiki": "#1a94ff", "Zalo": "#0068ff",
+        "Lazada": "#4b2e83", "Tiki": "#1a94ff", "Zalo": "#008f8c",
         "Khác": "#6b7280",
+    }
+    PLATFORM_MARKS = {
+        "Shopee": "S", "TikTok Shop": "♪", "Lazada": "Laz",
+        "Tiki": "Tiki", "Zalo": "Za", "Khác": "•",
+    }
+    # Bảng màu bố cục v2.2 (gốc của app, không sao chép tài sản bên ngoài).
+    C = {
+        "top": "#ffffff", "border": "#e3e7ee", "center": "#edf0f4",
+        "tab_strip": "#dde3ea", "sidebar": "#20242e",
+        "sidebar_row": "#262b36", "sidebar_hover": "#303644",
+        "sidebar_text": "#f3f5f8", "sidebar_muted": "#aeb6c4",
+        "selected": "#f05a28", "green": "#1faa4d", "badge": "#25b34b",
+        "muted": "#667085", "ink": "#1f2733", "panel": "#f7f8fa",
+        "card": "#ffffff", "danger": "#e5483f",
     }
     TAB_DEFS = [
         ("Tổng quan", None),  # DashboardTab, gán riêng
@@ -4948,12 +4997,18 @@ class App(tk.Tk):
     def __init__(self, db=None):
         super().__init__()
         self.title(APP_TITLE)
-        self.geometry("1280x760")
-        self.minsize(1024, 600)
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        width = min(1520, max(1100, screen_w - 40))
+        height = min(900, max(640, screen_h - 70))
+        self.geometry(f"{width}x{height}")
+        self.minsize(1100, 640)
+        self.configure(bg=self.C["center"])
         try:
             self.option_add("*Font", ("Segoe UI", 10))
         except tk.TclError:
             pass
+        self._configure_styles()
         self.db = db or Database()
         self._notified_due = set()
         self.shop_processes = {}   # shop_id -> (Popen, thời điểm mở, shop)
@@ -4962,14 +5017,21 @@ class App(tk.Tk):
         self.selected_shop_id = None
         self.shop_filter = "Tất cả"
         self.current_tab = "Tổng quan"
-        self.status = ttk.Label(self, text="", relief="sunken", anchor="w")
-        self.status.pack(fill="x", side="bottom")
+        # Footer trạng thái mảnh, luôn thấy ở đáy cửa sổ.
+        footer = tk.Frame(self, bg="#f3f5f8", height=24)
+        footer.pack(fill="x", side="bottom")
+        footer.pack_propagate(False)
+        tk.Frame(footer, bg=self.C["border"], height=1).pack(fill="x")
+        self.status = tk.Label(
+            footer, text="", bg="#f3f5f8", fg="#475467", anchor="w",
+            font=("Segoe UI", 8), padx=10)
+        self.status.pack(fill="both", expand=True)
         self._build_layout()
         self.refresh_sidebar()
         self.show_tab("Tổng quan")
-        if self.winfo_screenwidth() < 1400:
-            # Màn hình 13.3 inch: thu gọn cột tiện ích mặc định,
-            # bấm nút "Tiện ích" ở thanh trên để mở lại.
+        if screen_w < 1400:
+            # Laptop 13,3 inch (1366×768): cột tiện ích thu gọn mặc
+            # định để khu quản lý đủ rộng; bấm biểu tượng ▦ để mở lại.
             self._toggle_utilities()
         self.after(600, self.check_due_reminders)
         self.after(2000, self._poll_shop_windows)
@@ -4978,44 +5040,123 @@ class App(tk.Tk):
             self.after(300, lambda: self.login_dialog(startup=True))
         self.protocol("WM_DELETE_WINDOW", self._close)
 
-    # ----- bố cục cửa sổ chính -----
-    def _build_layout(self):
-        # Thanh trên cùng
-        top = ttk.Frame(self, padding=(10, 6))
-        top.pack(fill="x", side="top")
-        ttk.Label(top, text="GoSeller miễn phí",
-                  font=("Segoe UI", 15, "bold"),
-                  foreground="#ee4d2d").pack(side="left")
-        ttk.Label(top, text=f"  v{VERSION} — quản lý bán hàng đa kênh",
-                  foreground="#555555").pack(side="left")
-        for text, cmd in [
-                ("＋ Thêm shop", self._add_shop),
-                ("Mở tất cả shop", self._open_all_shops),
-                ("In đơn", lambda: self.show_tab("In đơn (PDF)")),
-                ("Kiểm tra cập nhật",
-                 lambda: self.check_update(manual=True)),
-                ("Cài đặt", lambda: self.show_tab("Sao lưu")),
-                ("Tiện ích ▸", self._toggle_utilities)]:
-            ttk.Button(top, text=text, command=cmd).pack(
-                side="right", padx=3)
+    def _configure_styles(self):
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("TFrame", background=self.C["center"])
+        style.configure("TLabel", background=self.C["center"],
+                        foreground=self.C["ink"], font=("Segoe UI", 10))
+        style.configure("TButton", font=("Segoe UI", 9), padding=(8, 4),
+                        background="#ffffff", foreground=self.C["ink"],
+                        bordercolor=self.C["border"], relief="flat")
+        style.map("TButton",
+                  background=[("active", "#fff1e8"),
+                              ("pressed", "#ffe3d3"),
+                              ("disabled", "#eef1f5")],
+                  foreground=[("disabled", "#98a2b3")])
+        style.configure("Treeview", font=("Segoe UI", 9), rowheight=25,
+                        background="#ffffff", fieldbackground="#ffffff",
+                        foreground=self.C["ink"], borderwidth=0)
+        style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"),
+                        background="#eef1f5", foreground="#344054",
+                        relief="flat", padding=(6, 5))
+        style.map("Treeview", background=[("selected", "#ffe3d3")],
+                  foreground=[("selected", "#7a2d12")])
+        style.configure("TEntry", padding=(6, 4))
+        style.configure("TCombobox", padding=(6, 4))
+        style.configure("TLabelframe", background=self.C["panel"],
+                        bordercolor=self.C["border"])
+        style.configure("TLabelframe.Label", background=self.C["panel"],
+                        font=("Segoe UI", 9, "bold"),
+                        foreground="#344054")
+        style.configure("Vertical.TScrollbar", width=10,
+                        background="#cbd2dc", troughcolor="#eef1f5",
+                        borderwidth=0, arrowsize=10)
 
-        main = ttk.Frame(self)
+    # ----- bố cục cửa sổ chính (v2.2) -----
+    def _icon_button(self, parent, text, command, tooltip, *,
+                     bg="#ffffff", fg="#344054", font_size=13,
+                     width=3):
+        btn = tk.Button(
+            parent, text=text, command=command, bg=bg, fg=fg,
+            activebackground="#fff1e8", activeforeground=fg,
+            relief="flat", bd=0, highlightthickness=0, cursor="hand2", width=width,
+            font=("Segoe UI", font_size, "bold"), padx=4, pady=3)
+        add_tooltip(btn, tooltip)
+        return btn
+
+    def _build_layout(self):
+        # 1) Thanh công cụ mảnh trên cùng (~48px, nền trắng).
+        top = tk.Frame(self, bg=self.C["top"], height=48)
+        top.pack(fill="x", side="top")
+        top.pack_propagate(False)
+        brand = tk.Frame(top, bg=self.C["top"])
+        brand.pack(side="left", padx=(12, 4))
+        tk.Label(brand, text="GoSeller", bg=self.C["top"],
+                 fg="#f05a28", font=("Segoe UI", 16, "bold")).pack(
+                     side="left")
+        tk.Label(brand, text=" miễn phí", bg=self.C["top"],
+                 fg=self.C["ink"], font=("Segoe UI", 13, "bold")).pack(
+                     side="left")
+        tk.Label(top, text=f"v{VERSION}", bg=self.C["top"],
+                 fg=self.C["muted"], font=("Segoe UI", 8)).pack(
+                     side="left", padx=(2, 8), pady=(10, 0))
+        self.menu_button = self._icon_button(
+            top, "☰", self._show_main_menu, "Menu chức năng")
+        self.menu_button.pack(side="left", padx=2)
+        add_btn = tk.Button(
+            top, text="＋", command=self._add_shop, bg=self.C["green"],
+            fg="white", activebackground="#178a3d",
+            activeforeground="white", relief="flat", bd=0, highlightthickness=0,
+            cursor="hand2", width=2, font=("Segoe UI", 15, "bold"),
+            padx=5, pady=1)
+        add_tooltip(add_btn, "Thêm shop")
+        add_btn.pack(side="left", padx=5)
+        self._icon_button(
+            top, "▦", self._open_all_shops,
+            "Mở tất cả shop đang hoạt động").pack(side="left", padx=2)
+        tk.Label(
+            top, text="Quản lý Shopee · TikTok Shop · Lazada · Tiki · Zalo",
+            bg=self.C["top"], fg=self.C["muted"],
+            font=("Segoe UI", 9)).pack(side="left", padx=10)
+        # Nhóm biểu tượng bên phải.
+        self.utilities_toggle = self._icon_button(
+            top, "▥", self._toggle_utilities,
+            "Hiện/ẩn cột Tiện ích bổ sung")
+        self.utilities_toggle.pack(side="right", padx=(2, 10))
+        self._icon_button(
+            top, "⚙", lambda: self.show_tab("Sao lưu"),
+            "Cài đặt, sao lưu và khóa AI Groq").pack(side="right", padx=2)
+        self._icon_button(
+            top, "⟳", lambda: self.check_update(manual=True),
+            "Kiểm tra cập nhật").pack(side="right", padx=2)
+        self._icon_button(
+            top, "⎙", lambda: self.show_tab("In đơn (PDF)"),
+            "In đơn hàng (PDF)").pack(side="right", padx=2)
+        tk.Frame(self, bg=self.C["border"], height=1).pack(fill="x")
+
+        main = tk.Frame(self, bg=self.C["center"])
         main.pack(fill="both", expand=True)
         self._build_sidebar(main)
         self._build_utilities(main)
 
-        center = ttk.Frame(main)
+        center = tk.Frame(main, bg=self.C["center"])
         center.pack(side="left", fill="both", expand=True)
-        # Thanh tab các shop đang mở (cửa sổ riêng, bấm để đưa lên trước)
-        self.shop_tab_bar = ttk.Frame(center, padding=(6, 4))
+        # 2) Dải tab các shop đang mở, ngay dưới thanh công cụ.
+        self.shop_tab_bar = tk.Frame(center, bg=self.C["tab_strip"],
+                                     height=37)
         self.shop_tab_bar.pack(fill="x")
-        ttk.Label(self.shop_tab_bar,
-                  text="Shop đang mở: (chưa có — bấm shop ở cột trái)"
-                  ).pack(side="left")
-        # Thanh tab quản lý (2 hàng nút, không tràn màn hình nhỏ)
-        self.tab_bar = ttk.Frame(center, padding=(4, 2))
+        self.shop_tab_bar.pack_propagate(False)
+        # 3) Thanh địa chỉ/thao tác của shop đang chọn.
+        self._build_address_bar(center)
+        # 4) Thanh mục quản lý + khu nội dung.
+        self.tab_bar = tk.Frame(center, bg="#f8fafc", padx=5, pady=4)
         self.tab_bar.pack(fill="x")
-        self.content = ttk.Frame(center)
+        tk.Frame(center, bg=self.C["border"], height=1).pack(fill="x")
+        self.content = tk.Frame(center, bg=self.C["center"])
         self.content.pack(fill="both", expand=True)
 
         self.dashboard = DashboardTab(self.content, self)
@@ -5023,44 +5164,129 @@ class App(tk.Tk):
         for title, cls in self.TAB_DEFS[1:]:
             self.tabs[title] = cls(self.content, self)
         self.tab_buttons = {}
-        per_row = 9
+        per_row = 10
         for idx, (title, _cls) in enumerate(self.TAB_DEFS):
-            btn = ttk.Button(
+            btn = tk.Button(
                 self.tab_bar, text=title,
-                command=lambda t=title: self.show_tab(t))
+                command=lambda t=title: self.show_tab(t),
+                bg="#ffffff", fg="#344054", activebackground="#fff1e8",
+                relief="flat", bd=0, highlightthickness=0, cursor="hand2",
+                font=("Segoe UI", 8), padx=4, pady=4)
             btn.grid(row=idx // per_row, column=idx % per_row,
                      sticky="ew", padx=1, pady=1)
             self.tab_bar.columnconfigure(idx % per_row, weight=1)
             self.tab_buttons[title] = btn
 
+    def _show_main_menu(self):
+        menu = tk.Menu(self, tearoff=0, font=("Segoe UI", 10))
+        menu.add_command(label="＋  Thêm shop", command=self._add_shop)
+        menu.add_command(label="▦  Mở tất cả shop",
+                         command=self._open_all_shops)
+        menu.add_separator()
+        for title, _cls in self.TAB_DEFS:
+            menu.add_command(
+                label=title,
+                command=lambda t=title: self.show_tab(t))
+        menu.add_separator()
+        menu.add_command(label="Kiểm tra cập nhật",
+                         command=lambda: self.check_update(manual=True))
+        x = self.menu_button.winfo_rootx()
+        y = self.menu_button.winfo_rooty() + \
+            self.menu_button.winfo_height() + 2
+        menu.tk_popup(x, y)
+
+    def _build_address_bar(self, center):
+        bar = tk.Frame(center, bg="#ffffff", height=44, padx=8)
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
+        self.address_bar = bar
+        nav_tip = ("Mỗi shop mở trong cửa sổ trình duyệt riêng; "
+                   "dùng nút quay lại/tiến/tải lại trong cửa sổ đó.")
+        for glyph in ("←", "→", "⟳"):
+            btn = tk.Button(
+                bar, text=glyph, state="disabled", bg="#ffffff",
+                fg="#98a2b3", disabledforeground="#98a2b3",
+                relief="flat", bd=0, highlightthickness=0, width=3,
+                font=("Segoe UI", 12, "bold"))
+            add_tooltip(btn, nav_tip)
+            btn.pack(side="left", padx=1)
+        url_box = tk.Frame(bar, bg="#f2f4f7", padx=8, pady=5)
+        url_box.pack(side="left", fill="x", expand=True, padx=(6, 8))
+        tk.Label(url_box, text="●", bg="#f2f4f7", fg="#667085",
+                 font=("Segoe UI", 9)).pack(side="left", padx=(0, 5))
+        self.address_var = tk.StringVar(
+            value="Chọn một shop ở cột trái để mở Seller Centre")
+        self.address_entry = tk.Entry(
+            url_box, textvariable=self.address_var, state="readonly",
+            readonlybackground="#f2f4f7", fg="#344054", relief="flat",
+            bd=0, font=("Segoe UI", 9))
+        self.address_entry.pack(side="left", fill="x", expand=True)
+        self.shop_action_buttons = {}
+        actions = [
+            ("Mở shop", "home", "#f05a28", "white"),
+            ("Đơn hàng", "don_hang", "#eef1f5", "#344054"),
+            ("Sản phẩm", "san_pham", "#eef1f5", "#344054"),
+            ("Chat", "chat", "#eef1f5", "#344054"),
+        ]
+        for label, page, bg, fg in actions:
+            btn = tk.Button(
+                bar, text=label,
+                command=lambda p=page: self._open_selected_shop_page(p),
+                bg=bg, fg=fg, activebackground="#ffe3d3",
+                relief="flat", bd=0, highlightthickness=0, cursor="hand2",
+                font=("Segoe UI", 9, "bold"), padx=9, pady=5)
+            btn.pack(side="left", padx=2)
+            self.shop_action_buttons[page] = btn
+        self.delete_shop_button = tk.Button(
+            bar, text="Xóa Shop", command=self._delete_selected_shop,
+            bg=self.C["danger"], fg="white",
+            activebackground="#c93a32", activeforeground="white",
+            relief="flat", bd=0, highlightthickness=0, cursor="hand2",
+            font=("Segoe UI", 9, "bold"), padx=10, pady=5)
+        self.delete_shop_button.pack(side="left", padx=(6, 0))
+        tk.Frame(center, bg=self.C["border"], height=1).pack(fill="x")
+
     def _build_sidebar(self, main):
-        side = tk.Frame(main, bg="#23272e", width=232)
+        side = tk.Frame(main, bg=self.C["sidebar"], width=230)
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         self.sidebar = side
-        filters = tk.Frame(side, bg="#23272e")
-        filters.pack(fill="x", padx=6, pady=6)
+        # Hàng chip lọc sàn: Tất cả + khối chữ/màu từng sàn.
+        filters = tk.Frame(side, bg=self.C["sidebar"], padx=6, pady=7)
+        filters.pack(fill="x")
         self.filter_buttons = {}
-        for idx, platform in enumerate(
-                ["Tất cả", "Shopee", "TikTok Shop", "Lazada", "Tiki",
-                 "Zalo"]):
+        chip_defs = [
+            ("Tất cả", "Tất cả", self.C["green"], 3),
+            ("Shopee", "S", self.PLATFORM_COLORS["Shopee"], 1),
+            ("TikTok Shop", "Tik", self.PLATFORM_COLORS["TikTok Shop"], 2),
+            ("Lazada", "Laz", self.PLATFORM_COLORS["Lazada"], 2),
+            ("Tiki", "Tiki", self.PLATFORM_COLORS["Tiki"], 2),
+            ("Zalo", "Za", self.PLATFORM_COLORS["Zalo"], 1),
+        ]
+        for idx, (platform, label, color, weight) in enumerate(chip_defs):
             btn = tk.Button(
-                filters, text=platform.replace(" Shop", ""),
+                filters, text=label,
                 command=lambda p=platform: self._set_shop_filter(p),
-                bg="#ee4d2d" if platform == "Tất cả" else "#343a44",
-                fg="white", relief="flat", font=("Segoe UI", 8),
-                padx=4, pady=2)
-            btn.grid(row=idx // 3, column=idx % 3, sticky="ew",
-                     padx=2, pady=2)
-            filters.columnconfigure(idx % 3, weight=1)
+                bg=color, fg="white", activebackground=color,
+                activeforeground="white", relief="flat", bd=0, highlightthickness=0,
+                cursor="hand2", font=("Segoe UI", 8, "bold"),
+                padx=3, pady=5)
+            btn.grid(row=0, column=idx, sticky="ew", padx=1)
+            filters.columnconfigure(idx, weight=weight)
+            add_tooltip(btn, f"Lọc shop: {platform}")
             self.filter_buttons[platform] = btn
-        canvas = tk.Canvas(side, bg="#23272e", highlightthickness=0)
-        scroll = ttk.Scrollbar(side, orient="vertical",
+        # Danh sách shop cuộn được.
+        list_wrap = tk.Frame(side, bg=self.C["sidebar"])
+        list_wrap.pack(fill="both", expand=True)
+        canvas = tk.Canvas(list_wrap, bg=self.C["sidebar"],
+                           highlightthickness=0, bd=0)
+        scroll = ttk.Scrollbar(list_wrap, orient="vertical",
                                command=canvas.yview)
         canvas.configure(yscrollcommand=scroll.set)
         canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
-        self.shop_list_frame = tk.Frame(canvas, bg="#23272e")
+        self.shop_canvas = canvas
+        self.shop_list_frame = tk.Frame(canvas, bg=self.C["sidebar"])
         window_id = canvas.create_window(
             (0, 0), window=self.shop_list_frame, anchor="nw")
         self.shop_list_frame.bind(
@@ -5069,47 +5295,132 @@ class App(tk.Tk):
         canvas.bind(
             "<Configure>",
             lambda e: canvas.itemconfigure(window_id, width=e.width))
+        canvas.bind_all("<MouseWheel>", self._sidebar_mousewheel,
+                        add="+")
+        # Chân cột: tổng số tài khoản + người đang dùng.
+        footer = tk.Frame(side, bg="#191d26", height=42)
+        footer.pack(fill="x", side="bottom")
+        footer.pack_propagate(False)
         self.sidebar_footer = tk.Label(
-            side, text="", bg="#1b1e24", fg="#cfd3da",
-            font=("Segoe UI", 9), anchor="w", padx=10, pady=6)
-        self.sidebar_footer.pack(fill="x", side="bottom")
+            footer, text="", bg="#191d26", fg="#e6eaf0", anchor="w",
+            font=("Segoe UI", 9, "bold"), padx=10)
+        self.sidebar_footer.pack(side="left", fill="y")
+        self.sidebar_user = tk.Label(
+            footer, text="Chủ shop", bg="#191d26",
+            fg=self.C["sidebar_muted"], anchor="e",
+            font=("Segoe UI", 8), padx=8)
+        self.sidebar_user.pack(side="right", fill="y")
+
+    def _sidebar_mousewheel(self, event):
+        # Chỉ cuộn danh sách shop khi con trỏ đang ở cột trái.
+        try:
+            x, y = self.winfo_pointerxy()
+            left = self.sidebar.winfo_rootx()
+            top = self.sidebar.winfo_rooty()
+            if not (left <= x < left + self.sidebar.winfo_width()
+                    and top <= y < top + self.sidebar.winfo_height()):
+                return
+            step = -1 if event.delta > 0 else 1
+            self.shop_canvas.yview_scroll(step, "units")
+        except tk.TclError:
+            pass
 
     def _build_utilities(self, main):
-        panel = ttk.LabelFrame(main, text="Tiện ích bổ sung", padding=8,
-                               width=208)
+        panel = tk.Frame(main, bg=self.C["panel"], width=270)
         panel.pack(side="right", fill="y")
         panel.pack_propagate(False)
         self.utilities_panel = panel
         self._utilities_visible = True
+        header = tk.Frame(panel, bg=self.C["panel"], padx=14, pady=10)
+        header.pack(fill="x")
+        tk.Label(header, text="▦  TIỆN ÍCH BỔ SUNG", bg=self.C["panel"],
+                 fg=self.C["ink"], font=("Segoe UI", 10, "bold")).pack(
+                     anchor="w")
+        tk.Label(
+            header,
+            text="Các tiện ích được tích hợp trong app của bạn",
+            bg=self.C["panel"], fg=self.C["muted"], wraplength=238,
+            justify="left", font=("Segoe UI", 8)).pack(anchor="w",
+                                                       pady=(2, 0))
+        tk.Frame(panel, bg=self.C["border"], height=1).pack(fill="x")
+        # Thẻ tiện ích cuộn được.
+        wrap = tk.Frame(panel, bg=self.C["panel"])
+        wrap.pack(fill="both", expand=True)
+        canvas = tk.Canvas(wrap, bg=self.C["panel"],
+                           highlightthickness=0, bd=0)
+        scroll = ttk.Scrollbar(wrap, orient="vertical",
+                               command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        cards = tk.Frame(canvas, bg=self.C["panel"], padx=10, pady=8)
+        window_id = canvas.create_window((0, 0), window=cards,
+                                         anchor="nw")
+        cards.bind("<Configure>", lambda _e: canvas.configure(
+            scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(
+            window_id, width=e.width))
         utilities = [
-            ("Quản lý Proxy", "Gian hàng",
-             "Proxy riêng theo shop (mặc định tắt)"),
-            ("Chia sẻ tài khoản shop", "Nhân viên",
-             "Phân quyền nhân viên, gán shop"),
-            ("Tạo ảnh Sizechart", "Ảnh sản phẩm",
-             "Ảnh bảng quy đổi kích cỡ"),
-            ("Chèn khung / nhãn ảnh", "Ảnh sản phẩm",
-             "Xử lý ảnh sản phẩm hàng loạt"),
-            ("Quét màn hình & Dịch", "Hỗ trợ dịch",
-             "Dịch Trung/Anh, Lens, dịch ảnh"),
-            ("In đơn hàng", "In đơn (PDF)",
-             "Quản lý file in, in hàng loạt"),
-            ("Sao chép sản phẩm đa sàn", "Sao chép SP",
-             "Nhân bản hàng loạt, CSV theo sàn"),
-            ("Remarketing khách cũ", "Remarketing",
-             "Chăm sóc khách cũ, gửi tay"),
-            ("Việc cần làm", "Việc cần làm",
-             "Đẩy SP, Flash Sale, đơn chờ, tồn kho"),
-            ("Báo cáo doanh thu", "Báo cáo",
-             "Theo ngày/shop/sàn, biểu đồ"),
+            ("◉", "Quản lý Proxy", "Gian hàng",
+             "Danh sách proxy truy cập cho từng shop, đổi địa chỉ IP "
+             "(mặc định tắt)."),
+            ("👥", "Chia sẻ tài khoản Shop", "Nhân viên",
+             "Phân quyền cho nhân viên cùng quản lý shop được gán, "
+             "không chia sẻ mật khẩu sàn."),
+            ("▤", "Tạo ảnh Sizechart", "Ảnh sản phẩm",
+             "Tạo ảnh bảng quy đổi kích cỡ cho sản phẩm."),
+            ("文", "Quét Màn Hình & Dịch", "Hỗ trợ dịch",
+             "Dịch văn bản Trung/Anh, mở Lens và dịch ảnh khi cần."),
+            ("⧉", "Sao chép sản phẩm", "Sao chép SP",
+             "Nhân bản sản phẩm của mình đa sàn, quản lý phiên bản."),
+            ("✦", "AI viết lại (Groq)", "Sao chép SP",
+             "Viết lại tiêu đề/mô tả thành phiên bản khác biệt."),
+            ("◐", "Tách nền & ghép nền", "Ảnh sản phẩm",
+             "Tách sản phẩm từ ảnh của bạn, ghép nền mới hàng loạt."),
+            ("⎙", "In đơn hàng", "In đơn (PDF)",
+             "Quản lý file in đơn và in hàng loạt."),
+            ("⚡", "Flash Sale", "Flash Sale",
+             "Chiến dịch theo shop, chỉnh sửa hàng loạt, nhắc giờ chạy."),
+            ("▥", "Báo cáo", "Báo cáo",
+             "Doanh thu theo ngày/shop/sàn và sản phẩm bán chạy."),
         ]
-        for title, tab, desc in utilities:
-            ttk.Button(panel, text=title,
-                       command=lambda t=tab: self.show_tab(t)).pack(
-                           fill="x", pady=(6, 0))
-            ttk.Label(panel, text=desc, wraplength=184,
-                      foreground="#666666",
-                      font=("Segoe UI", 8)).pack(anchor="w")
+        for glyph, title, tab, desc in utilities:
+            card = tk.Frame(cards, bg=self.C["card"], padx=10, pady=8,
+                            cursor="hand2",
+                            highlightbackground=self.C["border"],
+                            highlightthickness=1)
+            card.pack(fill="x", pady=(0, 8))
+            tk.Label(card, text=glyph, bg=self.C["card"],
+                     fg="#f05a28", font=("Segoe UI", 14, "bold"),
+                     width=2).pack(side="right", anchor="n")
+            tk.Label(card, text=title, bg=self.C["card"],
+                     fg=self.C["ink"], anchor="w",
+                     font=("Segoe UI", 10, "bold")).pack(
+                         anchor="w", fill="x")
+            tk.Label(card, text=desc, bg=self.C["card"],
+                     fg=self.C["muted"], anchor="w", justify="left",
+                     wraplength=196, font=("Segoe UI", 8)).pack(
+                         anchor="w", fill="x", pady=(2, 0))
+
+            def open_tab(_event=None, t=tab):
+                self.show_tab(t)
+
+            def hover_on(_event=None, c=card):
+                c.configure(bg="#fff7f1",
+                            highlightbackground="#f6c3a5")
+                for child in c.winfo_children():
+                    child.configure(bg="#fff7f1")
+
+            def hover_off(_event=None, c=card):
+                c.configure(bg=self.C["card"],
+                            highlightbackground=self.C["border"])
+                for child in c.winfo_children():
+                    child.configure(bg=self.C["card"])
+
+            for widget in [card, *card.winfo_children()]:
+                widget.bind("<Button-1>", open_tab)
+                widget.bind("<Enter>", hover_on)
+                widget.bind("<Leave>", hover_off)
 
     def _toggle_utilities(self):
         if self._utilities_visible:
@@ -5131,7 +5442,12 @@ class App(tk.Tk):
                 frame.pack_forget()
         self.current_tab = title
         for name, btn in self.tab_buttons.items():
-            btn.state(["pressed"] if name == title else ["!pressed"])
+            if name == title:
+                btn.configure(bg="#f05a28", fg="white",
+                              activebackground="#d94e20")
+            else:
+                btn.configure(bg="#ffffff", fg="#344054",
+                              activebackground="#fff1e8")
         tab = self.tabs.get(title)
         if tab is not None and hasattr(tab, "refresh"):
             tab.refresh()
@@ -5157,17 +5473,34 @@ class App(tk.Tk):
     def _set_shop_filter(self, platform):
         self.shop_filter = platform
         for name, btn in self.filter_buttons.items():
-            btn.configure(bg="#ee4d2d" if name == platform else "#343a44")
+            # Chip đang chọn viền trắng nổi bật, chip khác giữ màu sàn.
+            btn.configure(
+                highlightbackground="white" if name == platform
+                else self.C["sidebar"],
+                highlightthickness=2 if name == platform else 0)
         self.refresh_sidebar()
 
-    def refresh_sidebar(self):
-        for child in self.shop_list_frame.winfo_children():
-            child.destroy()
+    def _visible_shops(self):
         shops = self.db.list_all("shops", "id ASC")
         allowed = self.allowed_shop_ids()
         if allowed is not None:
             shops = [s for s in shops if s["id"] in allowed]
-        total = len(shops)
+        return shops
+
+    def selected_shop(self):
+        for shop in self._visible_shops():
+            if shop["id"] == self.selected_shop_id:
+                return shop
+        return None
+
+    def refresh_sidebar(self):
+        for child in self.shop_list_frame.winfo_children():
+            child.destroy()
+        all_shops = self._visible_shops()
+        total = len(all_shops)
+        if self.selected_shop_id not in {s["id"] for s in all_shops}:
+            self.selected_shop_id = None
+        shops = all_shops
         if self.shop_filter != "Tất cả":
             shops = [s for s in shops if s.get("san") == self.shop_filter]
         badges = {}
@@ -5176,31 +5509,76 @@ class App(tk.Tk):
                 badges[task["shop_id"]] = badges.get(task["shop_id"], 0) + 1
         if not shops:
             tk.Label(self.shop_list_frame,
-                     text="Chưa có shop nào.\nBấm ＋ Thêm shop ở trên.",
-                     bg="#23272e", fg="#cfd3da", justify="left",
-                     padx=10, pady=10).pack(anchor="w")
+                     text="Chưa có shop nào.\nBấm nút ＋ màu xanh ở trên "
+                          "để thêm shop.",
+                     bg=self.C["sidebar"], fg=self.C["sidebar_muted"],
+                     justify="left", font=("Segoe UI", 9),
+                     padx=12, pady=12).pack(anchor="w")
         for shop in shops:
-            is_open = self.shop_is_open(shop["id"])
-            badge = badges.get(shop["id"], 0)
-            color = self.PLATFORM_COLORS.get(shop.get("san"), "#6b7280")
-            selected = shop["id"] == self.selected_shop_id
-            text = (f"{'🟢' if is_open else '⚪'} {shop.get('san', '')} · "
-                    f"{shop.get('ten_shop', '')}"
-                    + (f"   [{badge} việc]" if badge else ""))
-            btn = tk.Button(
-                self.shop_list_frame, text=text, anchor="w",
-                justify="left", wraplength=204,
-                bg="#ee4d2d" if selected else "#2b3038",
-                fg="white", relief="flat", font=("Segoe UI", 9),
-                padx=8, pady=7,
-                command=lambda s=shop: self._sidebar_shop_click(s))
-            btn.pack(fill="x", padx=4, pady=2)
-            # Vạch màu theo sàn ở mép trái nút.
-            btn.configure(highlightbackground=color, highlightthickness=2)
-            btn.bind("<Button-3>",
-                     lambda e, s=shop: self._shop_context_menu(e, s))
-        self.sidebar_footer.configure(text=f"{total} tài khoản")
+            self._build_shop_row(shop, badges.get(shop["id"], 0))
+        self.sidebar_footer.configure(text=f"◆  {total} Tài Khoản")
+        who = self.current_staff["ten"] if self.current_staff \
+            else "Chủ shop"
+        self.sidebar_user.configure(text=who)
         self._refresh_shop_tab_bar()
+        self._refresh_address_bar()
+
+    def _build_shop_row(self, shop, badge):
+        is_open = self.shop_is_open(shop["id"])
+        selected = shop["id"] == self.selected_shop_id
+        row_bg = self.C["selected"] if selected else self.C["sidebar_row"]
+        row = tk.Frame(self.shop_list_frame, bg=row_bg, cursor="hand2",
+                       padx=8, pady=7)
+        row.pack(fill="x", padx=0, pady=(0, 1))
+        # Khối màu theo sàn + chữ viết tắt (không dùng logo sàn).
+        color = self.PLATFORM_COLORS.get(shop.get("san"), "#6b7280")
+        mark = tk.Label(
+            row, text=self.PLATFORM_MARKS.get(shop.get("san"), "•"),
+            bg=color, fg="white", width=4, height=2,
+            font=("Segoe UI", 9, "bold"))
+        mark.pack(side="left", padx=(0, 8))
+        texts = tk.Frame(row, bg=row_bg)
+        texts.pack(side="left", fill="x", expand=True)
+        name = tk.Label(
+            texts, text=shop.get("ten_shop", ""), bg=row_bg,
+            fg="white", anchor="w", justify="left", wraplength=138,
+            font=("Segoe UI", 9, "bold"))
+        name.pack(anchor="w", fill="x")
+        sub = tk.Label(
+            texts,
+            text=f"{'● Đang mở' if is_open else '○ Đã đóng'} · "
+                 f"{shop.get('san', '')}",
+            bg=row_bg,
+            fg="#ffe3d3" if selected else self.C["sidebar_muted"],
+            anchor="w", font=("Segoe UI", 7))
+        sub.pack(anchor="w", fill="x")
+        widgets = [row, mark, texts, name, sub]
+        if badge:
+            badge_lbl = tk.Label(
+                row, text=str(badge), bg=self.C["badge"], fg="white",
+                font=("Segoe UI", 8, "bold"), padx=5, pady=1)
+            badge_lbl.pack(side="right", anchor="n")
+            add_tooltip(badge_lbl, f"{badge} việc cần làm của shop này")
+            widgets.append(badge_lbl)
+
+        def set_bg(color_value):
+            for widget in (row, texts, name, sub):
+                widget.configure(bg=color_value)
+
+        for widget in widgets:
+            widget.bind(
+                "<Button-1>",
+                lambda _e, s=shop: self._sidebar_shop_click(s))
+            widget.bind(
+                "<Button-3>",
+                lambda e, s=shop: self._shop_context_menu(e, s))
+            if not selected:
+                widget.bind(
+                    "<Enter>",
+                    lambda _e: set_bg(self.C["sidebar_hover"]))
+                widget.bind(
+                    "<Leave>",
+                    lambda _e: set_bg(self.C["sidebar_row"]))
 
     def _sidebar_shop_click(self, shop):
         self.selected_shop_id = shop["id"]
@@ -5211,7 +5589,8 @@ class App(tk.Tk):
         self.refresh_sidebar()
 
     def _shop_context_menu(self, event, shop):
-        menu = tk.Menu(self, tearoff=0)
+        self.selected_shop_id = shop["id"]
+        menu = tk.Menu(self, tearoff=0, font=("Segoe UI", 10))
         menu.add_command(label="Mở shop trong app",
                          command=lambda: self._sidebar_shop_click(shop))
         menu.add_command(label="Mở trang đơn hàng",
@@ -5232,19 +5611,59 @@ class App(tk.Tk):
         menu.add_command(label="Xóa shop",
                          command=lambda: self._delete_shop(shop))
         menu.tk_popup(event.x_root, event.y_root)
+        self.refresh_sidebar()
 
     def _open_shop_page(self, shop, page):
-        url = logic.shop_deep_link(shop, page)
-        if url:
-            open_url(url)
+        """Mở/focus cửa sổ riêng của shop tại đúng mục Seller Centre."""
+        self.selected_shop_id = shop["id"]
+        url = logic.shop_deep_link(shop, page) if page != "home" \
+            else logic.shop_start_url(shop)
+        if not url:
+            messagebox.showinfo(
+                "Chưa có link",
+                "Hãy nhập link Seller Centre cho shop này trước.")
+            self.refresh_sidebar()
+            return
+        if self.shop_is_open(shop["id"]):
+            # Tiến trình cửa sổ shop không nhận lệnh điều hướng từ app
+            # chính; mở lại cùng hồ sơ đăng nhập tại đúng mục cần xem.
+            self.close_shop_window(shop["id"])
+            self.status.configure(
+                text=f"Đang mở lại shop '{shop.get('ten_shop', '')}' "
+                     "tại mục đã chọn (vẫn giữ đăng nhập)…")
+            self.after(700, lambda s=shop, u=url:
+                       self.open_shop_window(s, url=u))
+        else:
+            self.open_shop_window(shop, url=url)
+        self.refresh_sidebar()
+
+    def _open_selected_shop_page(self, page):
+        shop = self.selected_shop()
+        if shop is None:
+            messagebox.showinfo(
+                "Chưa chọn shop",
+                "Hãy bấm chọn một shop ở cột trái trước.")
+            return
+        self._open_shop_page(shop, page)
+
+    def _delete_selected_shop(self):
+        shop = self.selected_shop()
+        if shop is None:
+            messagebox.showinfo(
+                "Chưa chọn shop",
+                "Hãy bấm chọn một shop ở cột trái trước.")
+            return
+        self._delete_shop(shop)
 
     def _edit_shop(self, shop):
+        self.selected_shop_id = shop["id"]
         self.show_tab("Gian hàng")
         tab = self.tabs["Gian hàng"]
         tab.refresh()
         if tab.tree.exists(str(shop["id"])):
             tab.tree.selection_set(str(shop["id"]))
             tab._on_select()
+        self.refresh_sidebar()
 
     def _delete_shop_profile(self, shop):
         if self.shop_is_open(shop["id"]):
@@ -5271,6 +5690,8 @@ class App(tk.Tk):
                 "Dữ liệu sản phẩm/đơn đã ghi vẫn giữ nguyên."):
             self.close_shop_window(shop["id"])
             self.db.delete("shops", shop["id"])
+            if self.selected_shop_id == shop["id"]:
+                self.selected_shop_id = None
             self.refresh_all()
 
     def _refresh_shop_tab_bar(self):
@@ -5280,25 +5701,69 @@ class App(tk.Tk):
                       in self.shop_processes.items()
                       if self.shop_is_open(shop_id)]
         if not open_shops:
-            ttk.Label(self.shop_tab_bar,
-                      text="Shop đang mở: (chưa có — bấm shop ở cột trái; "
-                           "mỗi shop là một cửa sổ riêng)").pack(
-                               side="left")
-            return
-        ttk.Label(self.shop_tab_bar, text="Shop đang mở:").pack(
-            side="left", padx=(0, 4))
-        for shop in open_shops:
-            ttk.Button(
+            tk.Label(
                 self.shop_tab_bar,
-                text=f"🟢 {shop.get('ten_shop', '')}",
-                command=lambda s=shop: self.focus_shop_window(s)).pack(
-                    side="left", padx=2)
-            ttk.Button(
-                self.shop_tab_bar, text="✕", width=3,
+                text="Chưa mở shop nào — bấm shop ở cột trái; mỗi shop "
+                     "mở trong một cửa sổ riêng, khu dưới là trung tâm "
+                     "quản lý.",
+                bg=self.C["tab_strip"], fg=self.C["muted"],
+                font=("Segoe UI", 8), padx=10).pack(side="left", fill="y")
+        for shop in open_shops:
+            active = shop["id"] == self.selected_shop_id
+            tab = tk.Frame(
+                self.shop_tab_bar,
+                bg="#ffffff" if active else "#cbd3df",
+                padx=8, pady=5, cursor="hand2")
+            tab.pack(side="left", fill="y", padx=(4, 0), pady=(5, 0))
+            chip = tk.Label(
+                tab, text=self.PLATFORM_MARKS.get(shop.get("san"), "•"),
+                bg=self.PLATFORM_COLORS.get(shop.get("san"), "#6b7280"),
+                fg="white", font=("Segoe UI", 8, "bold"), padx=4, pady=1)
+            chip.pack(side="left", padx=(0, 6))
+            name = tk.Label(
+                tab, text=shop.get("ten_shop", ""),
+                bg=tab.cget("bg"), fg=self.C["ink"],
+                font=("Segoe UI", 9, "bold" if active else "normal"))
+            name.pack(side="left")
+            close = tk.Button(
+                tab, text="✕", bg=tab.cget("bg"), fg="#667085",
+                activebackground="#fee4e2", relief="flat", bd=0, highlightthickness=0,
+                cursor="hand2", font=("Segoe UI", 9), padx=3, pady=0,
                 command=lambda sid=shop["id"]: (
                     self.close_shop_window(sid),
-                    self.after(400, self.refresh_sidebar))).pack(
-                        side="left", padx=(0, 6))
+                    self.after(400, self.refresh_sidebar)))
+            close.pack(side="left", padx=(6, 0))
+            add_tooltip(close, "Đóng cửa sổ shop này")
+            for widget in (tab, chip, name):
+                widget.bind(
+                    "<Button-1>",
+                    lambda _e, s=shop: self._activate_shop_tab(s))
+        add_btn = tk.Button(
+            self.shop_tab_bar, text="＋", command=self._add_shop,
+            bg=self.C["tab_strip"], fg="#344054",
+            activebackground="#ffffff", relief="flat", bd=0, highlightthickness=0,
+            cursor="hand2", font=("Segoe UI", 13, "bold"), padx=8)
+        add_tooltip(add_btn, "Thêm shop")
+        add_btn.pack(side="left", fill="y", padx=4)
+
+    def _activate_shop_tab(self, shop):
+        self.selected_shop_id = shop["id"]
+        self.focus_shop_window(shop)
+        self.refresh_sidebar()
+
+    def _refresh_address_bar(self):
+        shop = self.selected_shop()
+        if shop is None:
+            self.address_var.set(
+                "Chọn một shop ở cột trái để mở Seller Centre")
+            state = "disabled"
+        else:
+            self.address_var.set(logic.shop_start_url(shop)
+                                 or "Shop chưa có link Seller Centre")
+            state = "normal"
+        for btn in self.shop_action_buttons.values():
+            btn.configure(state=state)
+        self.delete_shop_button.configure(state=state)
 
     def focus_shop_window(self, shop):
         """Đưa cửa sổ shop lên trước (Windows); không được thì báo nhẹ."""
@@ -5318,7 +5783,6 @@ class App(tk.Tk):
         self.status.configure(
             text=f"Cửa sổ shop '{shop.get('ten_shop', '')}' đang mở "
                  "(xem trên thanh tác vụ Windows).")
-
 
     # ----- phân quyền nhân viên cục bộ -----
     def is_staff(self) -> bool:
@@ -5404,7 +5868,7 @@ class App(tk.Tk):
         entry = self.shop_processes.get(shop_id)
         return bool(entry and entry[0].poll() is None)
 
-    def open_shop_window(self, shop, quiet=False):
+    def open_shop_window(self, shop, quiet=False, url=None):
         allowed = self.allowed_shop_ids()
         if allowed is not None and shop["id"] not in allowed:
             if not quiet:
@@ -5418,16 +5882,16 @@ class App(tk.Tk):
                     "Đang mở",
                     f"Cửa sổ shop '{shop['ten_shop']}' đang mở rồi.")
             return
-        if not logic.shop_start_url(shop):
+        if not (url or logic.shop_start_url(shop)):
             if not quiet:
                 messagebox.showinfo(
                     "Chưa có link",
                     "Hãy nhập link Seller Centre cho shop này trước.")
             return
         try:
-            proc = shop_browser.launch_shop_browser(shop)
+            proc = shop_browser.launch_shop_browser(shop, url)
         except Exception as exc:  # noqa: BLE001
-            self._shop_browser_fallback(shop, str(exc))
+            self._shop_browser_fallback(shop, str(exc), url)
             return
         self.shop_processes[shop["id"]] = (proc, time.monotonic(), shop)
         self._refresh_shops_tab()
@@ -5451,8 +5915,8 @@ class App(tk.Tk):
                 if tab.tree.exists(iid):
                     tab.tree.selection_add(iid)
 
-    def _shop_browser_fallback(self, shop, reason=""):
-        url = logic.shop_start_url(shop)
+    def _shop_browser_fallback(self, shop, reason="", url=None):
+        url = url or logic.shop_start_url(shop)
         if url:
             open_url(url)
         messagebox.showwarning(

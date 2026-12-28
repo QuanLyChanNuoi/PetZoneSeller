@@ -43,13 +43,13 @@ def profile_dir_for_shop(shop_id) -> Path:
     return profiles_root() / logic.profile_dir_name(shop_id)
 
 
-def shop_browser_command(shop: dict) -> list[str]:
+def shop_browser_command(shop: dict, url: str | None = None) -> list[str]:
     """Lệnh mở tiến trình cửa sổ shop (bản đóng gói và bản dev)."""
     args = [
         "--shop-browser",
         "--shop-id", str(shop["id"]),
         "--title", f"{shop.get('ten_shop', 'Shop')} — {shop.get('san', '')}",
-        "--url", logic.shop_start_url(shop),
+        "--url", url or logic.shop_start_url(shop),
         "--profile-dir", str(profile_dir_for_shop(shop["id"])),
     ]
     # Proxy tùy chọn theo shop (mặc định tắt, không lưu mật khẩu proxy):
@@ -68,14 +68,14 @@ def shop_browser_command(shop: dict) -> list[str]:
     return [sys.executable, str(main_py), *args]
 
 
-def launch_shop_browser(shop: dict) -> subprocess.Popen:
+def launch_shop_browser(shop: dict, url: str | None = None) -> subprocess.Popen:
     """Mở cửa sổ shop trong tiến trình con; trả về Popen để theo dõi."""
     profile_dir_for_shop(shop["id"]).mkdir(parents=True, exist_ok=True)
     kwargs = {}
     if sys.platform.startswith("win"):
         # Không hiện cửa sổ console đen khi mở shop.
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    return subprocess.Popen(shop_browser_command(shop), **kwargs)
+    return subprocess.Popen(shop_browser_command(shop, url), **kwargs)
 
 
 def _parse_args(argv: list[str]) -> dict:

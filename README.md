@@ -115,6 +115,36 @@ Dữ liệu lưu ngay trên máy của bạn tại:
   **AI viết lại (Groq)** + **Kiểm tra trùng lặp**; tab Hỗ trợ dịch có
   **AI dịch bằng Groq**): xem mục riêng bên dưới.
 
+## Mới ở v2.2.0 — phân bố giao diện cửa sổ chính
+
+Bố cục được sắp xếp lại theo cách làm việc quen thuộc của phần mềm quản
+lý đa shop (mã nguồn, màu sắc và biểu tượng chữ đều là của app này,
+không sao chép logo/thương hiệu/tài sản của phần mềm khác):
+
+- **Thanh công cụ mảnh trên cùng:** tên app, nút menu ☰, nút **＋** xanh
+  thêm shop, mở tất cả shop, in đơn, kiểm tra cập nhật, cài đặt và nút
+  hiện/ẩn cột tiện ích — đều có chú thích khi rê chuột.
+- **Cột trái nền tối (~230px):** hàng chip lọc sàn (Tất cả/Shopee/
+  TikTok Shop/Lazada/Tiki/Zalo), danh sách shop cuộn được với khối màu
+  theo sàn, tên shop, trạng thái đang mở/đã đóng, huy hiệu xanh số
+  việc cần làm; shop đang chọn nền cam chữ trắng; cuối cột hiện tổng
+  số tài khoản và người đang dùng. Chuột phải vẫn có menu mở
+  shop/đơn hàng/sản phẩm/chat/sửa/đóng/xóa hồ sơ/xóa shop.
+- **Khu giữa:** dải tab các shop đang mở (khối màu sàn + tên shop + nút
+  ✕ đóng, nút ＋ thêm shop), ngay dưới là **thanh địa chỉ/thao tác**
+  của shop đang chọn (địa chỉ Seller Centre, nút Mở shop/Đơn hàng/Sản
+  phẩm/Chat và nút đỏ **Xóa Shop**), rồi tới các mục quản lý.
+- **Cột phải "TIỆN ÍCH BỔ SUNG" (~270px):** thẻ tiện ích có biểu tượng,
+  tiêu đề và mô tả ngắn (Proxy, Chia sẻ tài khoản Shop, Sizechart,
+  Quét màn hình & Dịch, Sao chép sản phẩm, AI viết lại, Tách nền &
+  ghép nền, In đơn, Flash Sale, Báo cáo); bấm thẻ để nhảy tới chức
+  năng. Màn hình dưới 1400px (laptop 13,3 inch) cột này tự thu gọn.
+- **Lưu ý kỹ thuật:** Seller Centre của mỗi shop vẫn mở trong **cửa sổ
+  trình duyệt riêng** của shop đó (hồ sơ đăng nhập riêng) vì Tkinter
+  không nhúng được WebView2 vào khu giữa; khu giữa là trung tâm quản
+  lý. Bấm Đơn hàng/Sản phẩm/Chat sẽ mở (hoặc mở lại cùng hồ sơ đăng
+  nhập) cửa sổ shop tại đúng mục đó.
+
 ## Mới ở v2.1.0 — AI chuẩn bị, bạn bấm xác nhận
 
 AI Groq (khóa miễn phí của bạn) hoặc bộ quy tắc cục bộ làm phần chuẩn
@@ -236,7 +266,7 @@ mở đúng trang/shop, thông tin/checklist điền sẵn, bạn bấm xác nh�
 
 ## Cài đặt (khi đã có file bộ cài)
 
-1. Tải `GoSellerMienPhi-Setup-2.1.0.exe` từ GitHub Release / artifact.
+1. Tải `GoSellerMienPhi-Setup-2.2.0.exe` từ GitHub Release / artifact.
 2. Chạy file — cài cho người dùng hiện tại, **không cần quyền admin**,
    tự tạo biểu tượng **GoSeller miễn phí** ngoài Desktop (không có ô chọn).
 3. Mở app từ biểu tượng Desktop. Lần đầu có thể vào tab **Sao lưu →
@@ -259,7 +289,7 @@ Máy build hiện tại không phải Windows nên **chưa có file .exe**; bộ
 3. Vào tab **Actions** của repo → workflow **Build Windows installer** →
    **Run workflow** (tích "Tạo GitHub Release" nếu muốn có trang tải),
    hoặc đẩy tag `v2.0.0` để tự tạo Release.
-4. Tải `GoSellerMienPhi-Setup-2.1.0.exe` từ Release/artifact về cài.
+4. Tải `GoSellerMienPhi-Setup-2.2.0.exe` từ Release/artifact về cài.
 
 ## Chạy thử từ mã nguồn (dev)
 
@@ -295,7 +325,7 @@ Sau đó cài [Inno Setup 6](https://jrsoftware.org/isinfo.php) và chạy:
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-Kết quả: `installer\GoSellerMienPhi-Setup-2.1.0.exe`.
+Kết quả: `installer\GoSellerMienPhi-Setup-2.2.0.exe`.
 
 ## Cấu trúc
 
@@ -314,5 +344,5 @@ tools/make_icon.py                   tạo assets/icon.ico
 goseller.spec                        PyInstaller (onefile, không console)
 installer.iss                        Inno Setup (Desktop icon luôn tạo)
 .github/workflows/build-windows.yml  build + Release trên GitHub Actions
-VERSION / version_info.txt           phiên bản 2.1.0
+VERSION / version_info.txt           phiên bản 2.2.0
 ```
