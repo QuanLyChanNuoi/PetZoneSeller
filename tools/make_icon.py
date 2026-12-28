@@ -92,4 +92,4 @@ def build_ico(path: Path = OUT) -> Path:
 
 
 if __name__ == "__main__":
-    print(f"Đã tạo {build_ico()}")
+    print(f"Created {build_ico()}")
