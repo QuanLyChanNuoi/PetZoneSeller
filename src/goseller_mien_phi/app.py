@@ -24,7 +24,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import image_tools, logic, shop_browser, update_check
+from . import groq_ai, image_tools, logic, shop_browser, update_check
 from .db import Database, default_data_dir
 
 VERSION = "2.0.0"
@@ -856,131 +856,584 @@ class BumpTab(CrudTab):
             self.app.refresh_dashboard()
 
 
-class FlashTab(CrudTab):
-    table = "flash_sales"
-    columns = [("ten_san_pham", "Sản phẩm", 240), ("gia_goc", "Giá gốc", 100),
-               ("gia_sale", "Giá sale", 100), ("giam", "% giảm", 70),
-               ("ton_kho_sale", "Kho sale", 80),
-               ("bat_dau", "Bắt đầu", 140), ("trang_thai", "Trạng thái", 110)]
-    fields = [
-        ("product_label", "Sản phẩm", "combo", ["(chọn sản phẩm)"]),
-        ("gia_sale", "Giá Flash Sale (đ)", "entry", None),
-        ("ton_kho_sale", "Tồn kho cho sale", "entry", None),
-        ("bat_dau", "Bắt đầu", "entry", None),
-        ("ket_thuc", "Kết thúc", "entry", None),
-        ("trang_thai", "Trạng thái", "combo", logic.FLASH_STATUSES),
-        ("ghi_chu", "Ghi chú", "text", None),
-    ]
+class FlashCampaignTab(ttk.Frame):
+    """Màn hình chiến dịch Flash Sale theo shop.
 
-    def build_extra(self, form, row):
-        self.info_var = tk.StringVar(value="")
-        ttk.Label(form, textvariable=self.info_var, wraplength=280,
-                  foreground="#b45309").grid(row=row, column=0,
-                                              columnspan=2, sticky="w",
-                                              pady=4)
-        ttk.Label(form, text="Giờ nhập dạng 2026-12-28 21:30. App chỉ lên "
-                             "kế hoạch/nhắc việc; bạn tự tạo Flash Sale "
-                             "trên Seller Centre.",
-                  wraplength=280).grid(row=row + 1, column=0, columnspan=2,
-                                       sticky="w")
+    Bố cục chức năng: chọn shop -> chiến dịch của shop, thanh chỉnh sửa
+    hàng loạt (% Giảm / Số Lượng / Giới Hạn Đặt Hàng), tab Sản Phẩm |
+    Thiết Lập FlashSale. App chỉ lập kế hoạch/lưu cục bộ/nhắc việc;
+    tạo Flash Sale thật do người dùng bấm trên Seller Centre chính thức
+    (nút "Lưu & Mở Seller Centre để tạo" + checklist thông số).
+    """
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=8)
+        self.app = app
+        self.db = app.db
+        self.checked = set()
+        self.items = []
+
+        head = ttk.Frame(self)
+        head.pack(fill="x", pady=(0, 6))
+        ttk.Label(head, text="Shop:", font=("Segoe UI", 10, "bold")).pack(
+            side="left")
+        self.shop_var = tk.StringVar()
+        self.shop_combo = ttk.Combobox(head, textvariable=self.shop_var,
+                                       width=36, state="readonly")
+        self.shop_combo.pack(side="left", padx=6)
+        self.shop_combo.bind("<<ComboboxSelected>>",
+                             lambda _e: self._on_shop_change())
+        ttk.Label(head, text="Chiến dịch:").pack(side="left")
+        self.campaign_var = tk.StringVar()
+        self.campaign_combo = ttk.Combobox(
+            head, textvariable=self.campaign_var, width=34,
+            state="readonly")
+        self.campaign_combo.pack(side="left", padx=6)
+        self.campaign_combo.bind("<<ComboboxSelected>>",
+                                 lambda _e: self.refresh())
+        ttk.Button(head, text="＋ Chiến dịch mới",
+                   command=self.new_campaign).pack(side="left", padx=4)
+        ttk.Button(head, text="Nhân bản chiến dịch…",
+                   command=self.duplicate_campaign).pack(side="left")
+        self.status_var = tk.StringVar(value="Trạng thái: —")
+        ttk.Label(head, textvariable=self.status_var,
+                  font=("Segoe UI", 10, "bold"),
+                  foreground="#b45309").pack(side="right")
+
+        actions = ttk.Frame(self)
+        actions.pack(fill="x", pady=(0, 6))
+        ttk.Button(actions, text="Thêm Sản Phẩm",
+                   command=self.add_products).pack(side="left")
+        ttk.Button(actions, text="Tải Lại Thông Tin Chiến Dịch",
+                   command=self.refresh).pack(side="left", padx=6)
+        ttk.Button(actions, text="Xóa chiến dịch",
+                   command=self.delete_campaign).pack(side="left")
+        ttk.Button(actions, text="Lưu & Mở Seller Centre để tạo",
+                   command=self.save_and_open).pack(side="right")
+
+        bulk = ttk.LabelFrame(self, text="Chỉnh Sửa Hàng Loạt", padding=8)
+        bulk.pack(fill="x", pady=(0, 6))
+        self.bulk_count_var = tk.StringVar(value="0 SP Đã Chọn")
+        ttk.Label(bulk, textvariable=self.bulk_count_var,
+                  font=("Segoe UI", 10, "bold")).grid(
+                      row=0, column=0, padx=6)
+        ttk.Label(bulk, text="Khuyến Mãi % Giảm").grid(row=0, column=1,
+                                                       padx=6)
+        self.bulk_pct_var = tk.StringVar()
+        ttk.Entry(bulk, textvariable=self.bulk_pct_var, width=10).grid(
+            row=1, column=1, padx=6, pady=4)
+        ttk.Label(bulk, text="SL Sản Phẩm FlashSale").grid(row=0, column=2,
+                                                           padx=6)
+        self.bulk_qty_var = tk.StringVar()
+        ttk.Entry(bulk, textvariable=self.bulk_qty_var, width=12).grid(
+            row=1, column=2, padx=6, pady=4)
+        ttk.Label(bulk, text="Giới Hạn Đặt Hàng (0 = Không Hạn Mức)").grid(
+            row=0, column=3, padx=6)
+        self.bulk_limit_var = tk.StringVar()
+        ttk.Entry(bulk, textvariable=self.bulk_limit_var, width=16).grid(
+            row=1, column=3, padx=6, pady=4)
+        ttk.Button(bulk, text="Cập Nhật Hàng Loạt",
+                   command=self.bulk_update).grid(row=1, column=4, padx=6)
+        ttk.Button(bulk, text="Bật",
+                   command=lambda: self.bulk_toggle(True)).grid(
+                       row=1, column=5, padx=2)
+        ttk.Button(bulk, text="Tắt",
+                   command=lambda: self.bulk_toggle(False)).grid(
+                       row=1, column=6, padx=2)
+        ttk.Label(bulk, text="Để trống ô nào thì giữ nguyên giá trị đó. "
+                             "Giá Flash Sale tự tính từ giá gốc và % giảm.",
+                  foreground="#666666").grid(row=2, column=0, columnspan=7,
+                                             sticky="w", padx=6)
+
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill="both", expand=True)
+        products_page = ttk.Frame(self.notebook, padding=6)
+        setup_page = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(products_page, text="Sản Phẩm")
+        self.notebook.add(setup_page, text="Thiết Lập FlashSale")
+
+        self.tree = ttk.Treeview(
+            products_page,
+            columns=("chon", "ten", "gia_goc", "pct", "gia_sale",
+                     "so_luong", "gioi_han", "bat", "canh_bao"),
+            show="headings", selectmode="browse")
+        for key, title, width in [
+                ("chon", "☑", 36), ("ten", "Sản phẩm", 280),
+                ("gia_goc", "Giá gốc", 100), ("pct", "% giảm", 70),
+                ("gia_sale", "Giá Flash Sale", 120),
+                ("so_luong", "SL Flash Sale", 100),
+                ("gioi_han", "Giới hạn/khách", 110),
+                ("bat", "Bật/Tắt", 70), ("canh_bao", "Cảnh báo", 260)]:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width,
+                             anchor="center" if key != "ten" else "w")
+        scroll = ttk.Scrollbar(products_page, orient="vertical",
+                               command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.tree.bind("<Button-1>", self._on_click)
+        self.tree.bind("<Double-1>", lambda _e: self.edit_item())
+
+        # ----- Thiết Lập FlashSale -----
+        ttk.Label(setup_page, text="Khung giờ chạy (dạng 2026-12-28 21:30):",
+                  font=("Segoe UI", 10, "bold")).grid(
+                      row=0, column=0, sticky="w", pady=4)
+        self.start_var, self.end_var = tk.StringVar(), tk.StringVar()
+        ttk.Label(setup_page, text="Bắt đầu:").grid(row=1, column=0,
+                                                    sticky="w", pady=4)
+        ttk.Entry(setup_page, textvariable=self.start_var, width=22).grid(
+            row=1, column=1, sticky="w", pady=4)
+        ttk.Label(setup_page, text="Kết thúc:").grid(row=2, column=0,
+                                                     sticky="w", pady=4)
+        ttk.Entry(setup_page, textvariable=self.end_var, width=22).grid(
+            row=2, column=1, sticky="w", pady=4)
+        ttk.Label(setup_page, text="Lặp lại:").grid(row=3, column=0,
+                                                    sticky="w", pady=4)
+        self.repeat_var = tk.StringVar(value=logic.CAMPAIGN_REPEATS[0])
+        ttk.Combobox(setup_page, textvariable=self.repeat_var,
+                     values=logic.CAMPAIGN_REPEATS, state="readonly",
+                     width=20).grid(row=3, column=1, sticky="w", pady=4)
+        ttk.Label(setup_page, text="Trạng thái chiến dịch:").grid(
+            row=4, column=0, sticky="w", pady=4)
+        self.campaign_status_var = tk.StringVar(
+            value=logic.CAMPAIGN_STATUSES[0])
+        ttk.Combobox(setup_page, textvariable=self.campaign_status_var,
+                     values=logic.CAMPAIGN_STATUSES, state="readonly",
+                     width=20).grid(row=4, column=1, sticky="w", pady=4)
+        setup_btns = ttk.Frame(setup_page)
+        setup_btns.grid(row=5, column=0, columnspan=2, sticky="w", pady=10)
+        ttk.Button(setup_btns, text="Lưu thiết lập",
+                   command=self.save_setup).pack(side="left")
+        ttk.Button(setup_btns, text="Nhân bản sang ngày khác/shop khác…",
+                   command=self.duplicate_campaign).pack(side="left", padx=6)
+        ttk.Label(setup_page, text="Chiến dịch lưu cục bộ trên máy; mục "
+                                   "'Việc cần làm' sẽ nhắc trước giờ chạy. "
+                                   "App không tự tạo Flash Sale trên sàn "
+                                   "— bạn bấm tạo trên Seller Centre với "
+                                   "checklist thông số app chuẩn bị.",
+                  wraplength=720).grid(row=6, column=0, columnspan=2,
+                                       sticky="w", pady=8)
+        self.refresh()
+
+    # ----- chọn shop/chiến dịch -----
+    def _shops(self):
+        shops = self.db.list_all("shops", "id ASC")
+        allowed = self.app.allowed_shop_ids()
+        if allowed is not None:
+            shops = [s for s in shops if s["id"] in allowed]
+        return shops
+
+    def _parse_label_id(self, label):
+        return int(label.split(" - ")[0]) if " - " in (label or "") else None
+
+    def current_shop(self):
+        shop_id = self._parse_label_id(self.shop_var.get())
+        return self.db.get("shops", shop_id) if shop_id else None
+
+    def current_campaign(self):
+        campaign_id = self._parse_label_id(self.campaign_var.get())
+        return self.db.get("flash_campaigns", campaign_id) \
+            if campaign_id else None
+
+    def _on_shop_change(self):
+        self.campaign_var.set("")
+        self.checked = set()
+        self.refresh()
 
     def refresh(self):
-        super().refresh()
-        self.products = self.db.list_all("products", "id ASC")
-        labels = ["(chọn sản phẩm)"] + [
-            f"{p['id']} - {p['ten']} ({logic.format_money(p['gia'])}, "
-            f"kho {p['ton_kho']})" for p in self.products]
-        for child in self.form.winfo_children():
-            if isinstance(child, ttk.Combobox) and \
-                    str(child.cget("textvariable")) == \
-                    str(self.vars["product_label"]):
-                child.configure(values=labels)
+        shops = self._shops()
+        labels = [f"{s['id']} - {s['ten_shop']} ({s['san']})"
+                  for s in shops]
+        self.shop_combo.configure(values=labels)
+        if labels and self.shop_var.get() not in labels:
+            self.shop_var.set(labels[0])
+        shop = self.current_shop()
+        campaigns = self.db.campaigns_of_shop(shop["id"]) if shop else []
+        campaign_labels = [f"{c['id']} - {c['ten']}" for c in campaigns]
+        self.campaign_combo.configure(values=campaign_labels)
+        if campaign_labels and \
+                self.campaign_var.get() not in campaign_labels:
+            self.campaign_var.set(campaign_labels[0])
+        if not campaign_labels:
+            self.campaign_var.set("")
+        campaign = self.current_campaign()
+        self.items = self.db.campaign_items(campaign["id"]) \
+            if campaign else []
+        self.checked &= {i["id"] for i in self.items}
+        self.tree.delete(*self.tree.get_children())
+        for item in self.items:
+            product = self.db.get("products", item.get("product_id")) \
+                if item.get("product_id") else None
+            warnings = logic.validate_campaign_item(
+                item, product.get("ton_kho") if product else None)
+            limit = int(item.get("gioi_han_dat") or 0)
+            self.tree.insert("", "end", iid=str(item["id"]), values=(
+                "☑" if item["id"] in self.checked else "☐",
+                item.get("ten_san_pham", ""),
+                logic.format_money(item.get("gia_goc")),
+                f"{float(item.get('phan_tram_giam') or 0):g}%",
+                logic.format_money(item.get("gia_sale")),
+                int(item.get("so_luong") or 0),
+                limit if limit else "Không hạn mức",
+                "Bật" if int(item.get("bat", 1)) else "Tắt",
+                "⚠ " + "; ".join(warnings) if warnings else ""))
+        self.bulk_count_var.set(f"{len(self.checked)} SP Đã Chọn")
+        if campaign:
+            self.status_var.set(
+                "Trạng thái: " + logic.campaign_status_at(campaign))
+            self.start_var.set((campaign.get("bat_dau") or "")[:16])
+            self.end_var.set((campaign.get("ket_thuc") or "")[:16])
+            self.repeat_var.set(campaign.get("lap_lai")
+                                or logic.CAMPAIGN_REPEATS[0])
+            self.campaign_status_var.set(
+                campaign.get("trang_thai") or logic.CAMPAIGN_STATUSES[0])
+        else:
+            self.status_var.set("Trạng thái: chưa có chiến dịch")
 
-    def display_row(self, row):
-        return [row.get("ten_san_pham", ""),
-                logic.format_money(row.get("gia_goc")),
-                logic.format_money(row.get("gia_sale")),
-                f"{logic.discount_percent(row.get('gia_goc'), row.get('gia_sale'))}%",
-                row.get("ton_kho_sale", ""),
-                logic.format_datetime(row.get("bat_dau")),
-                row.get("trang_thai", "")]
-
-    def _selected_product(self):
-        label = self.vars["product_label"].get()
-        if " - " in label:
-            return self.db.get("products", int(label.split(" - ")[0]))
-        return None
-
-    def collect(self):
-        data = super().collect()
-        data.pop("product_label", None)
-        product = self._selected_product()
-        data["product_id"] = product["id"] if product else None
-        data["ten_san_pham"] = product["ten"] if product else ""
-        data["gia_goc"] = product["gia"] if product else 0
-        data["gia_sale"] = logic.parse_money(data["gia_sale"])
-        try:
-            data["ton_kho_sale"] = int(float(data["ton_kho_sale"] or 0))
-        except ValueError:
-            data["ton_kho_sale"] = 0
-        for key in ("bat_dau", "ket_thuc"):
-            data[key] = logic.to_iso(data[key]) if data[key] else ""
-        return data
-
-    def validate(self, data):
-        product = self._selected_product()
-        if not product:
-            return ["Hãy chọn sản phẩm cho Flash Sale."]
-        warnings = logic.validate_flash_sale(
-            data["gia_goc"], data["gia_sale"], product["ton_kho"],
-            data["ton_kho_sale"], data["bat_dau"], data["ket_thuc"])
-        self.info_var.set(
-            f"Giảm {logic.discount_percent(data['gia_goc'], data['gia_sale'])}%"
-            + ("\n⚠ " + "\n⚠ ".join(warnings) if warnings else " — hợp lệ."))
-        if warnings and not messagebox.askyesno(
-                "Cảnh báo Flash Sale",
-                "\n".join(warnings) + "\n\nVẫn lưu kế hoạch này?"):
-            return ["Đã hủy lưu theo lựa chọn của bạn."]
-        return []
-
-    def build_actions(self, buttons):
-        ttk.Button(buttons, text="Nhân bản lịch 7 ngày tới",
-                   command=lambda: self.clone_days(7)).pack(
-                       side="left", padx=6)
-        ttk.Button(buttons, text="Nhân bản lịch 30 ngày tới",
-                   command=lambda: self.clone_days(30)).pack(side="left")
-
-    def clone_days(self, days):
-        row = self.selected_row()
-        if not row:
-            messagebox.showinfo("Chưa chọn",
-                                "Hãy chọn kế hoạch Flash Sale.")
+    def _on_click(self, event):
+        if self.tree.identify_column(event.x) != "#1":
             return
-        try:
-            created = self.db.clone_flash_sale_days(row["id"], days)
-        except ValueError as exc:
-            messagebox.showwarning("Chưa nhân bản được", str(exc))
+        iid = self.tree.identify_row(event.y)
+        if not iid:
             return
+        item_id = int(iid)
+        if item_id in self.checked:
+            self.checked.discard(item_id)
+        else:
+            self.checked.add(item_id)
         self.refresh()
-        messagebox.showinfo(
-            "Đã lập lịch",
-            f"Đã tạo thêm {len(created)} kế hoạch Flash Sale cho "
-            f"{days} ngày tới. Tạo thật trên Seller Centre khi tới giờ.")
+        if self.tree.exists(iid):
+            self.tree.selection_set(iid)
 
-    def load_row(self, row):
-        super().load_row(row)
-        if row.get("product_id"):
-            product = self.db.get("products", row["product_id"])
-            if product:
-                self.vars["product_label"].set(
-                    f"{product['id']} - {product['ten']} "
-                    f"({logic.format_money(product['gia'])}, "
-                    f"kho {product['ton_kho']})")
-        self.vars["bat_dau"].set((row.get("bat_dau") or "")[:16])
-        self.vars["ket_thuc"].set((row.get("ket_thuc") or "")[:16])
-        self.info_var.set(
-            f"Giảm {logic.discount_percent(row.get('gia_goc'), row.get('gia_sale'))}%.")
+    # ----- chiến dịch -----
+    def new_campaign(self):
+        shop = self.current_shop()
+        if not shop:
+            messagebox.showinfo("Chưa có shop",
+                                "Hãy thêm shop ở tab Gian hàng trước.")
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("Chiến dịch Flash Sale mới")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(dialog, text=f"Shop: {shop['ten_shop']} ({shop['san']})",
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10,
+                                                      pady=8)
+        ttk.Label(dialog, text="Tên chiến dịch:").pack(anchor="w", padx=10)
+        name_var = tk.StringVar(
+            value=f"Flash Sale {shop['ten_shop']}")
+        ttk.Entry(dialog, textvariable=name_var, width=44).pack(
+            padx=10, pady=4)
 
+        def confirm():
+            name = name_var.get().strip()
+            if not name:
+                messagebox.showwarning("Thiếu tên",
+                                       "Hãy đặt tên chiến dịch.")
+                return
+            campaign_id = self.db.insert("flash_campaigns", {
+                "shop_id": shop["id"], "ten_shop": shop["ten_shop"],
+                "san": shop["san"], "ten": name,
+                "trang_thai": "Đang dừng", "lap_lai": "Không lặp"})
+            dialog.destroy()
+            self.campaign_var.set(f"{campaign_id} - {name}")
+            self.refresh()
+        ttk.Button(dialog, text="Tạo chiến dịch", command=confirm).pack(
+            pady=10)
+
+    def delete_campaign(self):
+        campaign = self.current_campaign()
+        if not campaign:
+            messagebox.showinfo("Chưa chọn chiến dịch",
+                                "Hãy chọn chiến dịch cần xóa.")
+            return
+        if messagebox.askyesno(
+                "Xóa chiến dịch?",
+                f"Xóa chiến dịch '{campaign['ten']}' và các sản phẩm "
+                "trong đó?"):
+            self.db.delete_campaign(campaign["id"])
+            self.campaign_var.set("")
+            self.checked = set()
+            self.refresh()
+
+    def duplicate_campaign(self):
+        campaign = self.current_campaign()
+        if not campaign:
+            messagebox.showinfo("Chưa chọn chiến dịch",
+                                "Hãy chọn chiến dịch cần nhân bản.")
+            return
+        shops = self._shops()
+        dialog = tk.Toplevel(self)
+        dialog.title("Nhân bản chiến dịch")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(dialog, text="Dời ngày chạy (số ngày, 0 = giữ nguyên):"
+                  ).grid(row=0, column=0, sticky="w", padx=8, pady=6)
+        offset_var = tk.StringVar(value="1")
+        ttk.Entry(dialog, textvariable=offset_var, width=10).grid(
+            row=0, column=1, padx=8, pady=6)
+        ttk.Label(dialog, text="Shop đích:").grid(
+            row=1, column=0, sticky="w", padx=8, pady=6)
+        labels = ["(giữ shop hiện tại)"] + [
+            f"{s['id']} - {s['ten_shop']} ({s['san']})" for s in shops]
+        target_var = tk.StringVar(value=labels[0])
+        ttk.Combobox(dialog, textvariable=target_var, values=labels,
+                     width=38).grid(row=1, column=1, padx=8, pady=6)
+
+        def confirm():
+            try:
+                offset = int(offset_var.get() or 0)
+            except ValueError:
+                offset = 0
+            new_id = self.db.duplicate_campaign(
+                campaign["id"],
+                target_shop_id=self._parse_label_id(target_var.get()),
+                day_offset=offset)
+            dialog.destroy()
+            new_campaign = self.db.get("flash_campaigns", new_id)
+            if new_campaign and new_campaign.get("shop_id") == \
+                    (self.current_shop() or {}).get("id"):
+                self.campaign_var.set(
+                    f"{new_id} - {new_campaign['ten']}")
+            self.refresh()
+            messagebox.showinfo(
+                "Đã nhân bản",
+                "Đã tạo chiến dịch bản sao (kèm sản phẩm). "
+                "Kiểm tra lại giá/tồn kho trước khi chạy.")
+        ttk.Button(dialog, text="Nhân bản", command=confirm).grid(
+            row=2, column=1, sticky="e", padx=8, pady=10)
+
+    def save_setup(self):
+        campaign = self.current_campaign()
+        if not campaign:
+            messagebox.showinfo("Chưa chọn chiến dịch",
+                                "Hãy tạo/chọn chiến dịch trước.")
+            return
+        start = logic.to_iso(self.start_var.get().strip()) \
+            if self.start_var.get().strip() else ""
+        end = logic.to_iso(self.end_var.get().strip()) \
+            if self.end_var.get().strip() else ""
+        start_dt, end_dt = logic.parse_datetime(start), \
+            logic.parse_datetime(end)
+        if start_dt and end_dt and end_dt <= start_dt:
+            messagebox.showwarning("Khung giờ chưa đúng",
+                                   "Giờ kết thúc phải sau giờ bắt đầu.")
+            return
+        self.db.update("flash_campaigns", campaign["id"], {
+            "bat_dau": start, "ket_thuc": end,
+            "lap_lai": self.repeat_var.get(),
+            "trang_thai": self.campaign_status_var.get()})
+        self.refresh()
+        messagebox.showinfo("Đã lưu thiết lập",
+                            "Đã lưu khung giờ/lặp lại/trạng thái chiến "
+                            "dịch. Việc cần làm sẽ nhắc trước giờ chạy.")
+
+    # ----- sản phẩm trong chiến dịch -----
+    def add_products(self):
+        campaign = self.current_campaign()
+        shop = self.current_shop()
+        if not campaign or not shop:
+            messagebox.showinfo("Chưa có chiến dịch",
+                                "Hãy chọn shop và tạo chiến dịch trước.")
+            return
+        products = [p for p in self.db.list_all("products", "id ASC")
+                    if p.get("shop_id") in (shop["id"], None)]
+        if not products:
+            messagebox.showinfo(
+                "Kho trống",
+                "Chưa có sản phẩm nào của shop này trong kho.")
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("Thêm Sản Phẩm vào chiến dịch")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        listbox = tk.Listbox(dialog, selectmode="extended", width=76,
+                             height=14)
+        listbox.pack(fill="both", expand=True, padx=10, pady=8)
+        for p in products:
+            listbox.insert(
+                "end", f"{p['id']} - {p['ten']} "
+                       f"({logic.format_money(p['gia'])}, "
+                       f"kho {p['ton_kho']})")
+        row = ttk.Frame(dialog)
+        row.pack(fill="x", padx=10)
+        ttk.Label(row, text="% giảm mặc định:").pack(side="left")
+        pct_var = tk.StringVar(value="10")
+        ttk.Entry(row, textvariable=pct_var, width=8).pack(side="left",
+                                                           padx=4)
+        ttk.Label(row, text="Số lượng:").pack(side="left")
+        qty_var = tk.StringVar(value="10")
+        ttk.Entry(row, textvariable=qty_var, width=8).pack(side="left",
+                                                           padx=4)
+        ttk.Label(row, text="Giới hạn/khách (0 = không hạn mức):").pack(
+            side="left")
+        limit_var = tk.StringVar(value="0")
+        ttk.Entry(row, textvariable=limit_var, width=8).pack(side="left",
+                                                             padx=4)
+
+        def confirm():
+            selected = listbox.curselection()
+            if not selected:
+                messagebox.showinfo("Chưa chọn sản phẩm",
+                                    "Hãy chọn ít nhất một sản phẩm.")
+                return
+            def num(var, cast=float):
+                try:
+                    return cast(var.get() or 0)
+                except ValueError:
+                    return cast(0)
+            for idx in selected:
+                self.db.add_campaign_item(
+                    campaign["id"], products[idx]["id"],
+                    phan_tram_giam=num(pct_var),
+                    so_luong=num(qty_var, int),
+                    gioi_han_dat=num(limit_var, int))
+            dialog.destroy()
+            self.refresh()
+        ttk.Button(dialog, text="Thêm vào chiến dịch",
+                   command=confirm).pack(pady=10)
+
+    def edit_item(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        item = self.db.get("flash_campaign_items", int(sel[0]))
+        if not item:
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title(f"Thiết lập Flash Sale — {item['ten_san_pham']}")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        fields = [("Giá gốc (đ)", "gia_goc"), ("% giảm", "phan_tram_giam"),
+                  ("Số lượng Flash Sale", "so_luong"),
+                  ("Giới hạn đặt hàng/khách (0 = không hạn mức)",
+                   "gioi_han_dat"),
+                  ("Giá vốn (đ, để cảnh báo lỗ)", "gia_von")]
+        vars_ = {}
+        for label, key in fields:
+            row = ttk.Frame(dialog)
+            row.pack(fill="x", padx=10, pady=3)
+            ttk.Label(row, text=label, width=42).pack(side="left")
+            var = tk.StringVar(value=str(item.get(key) or 0))
+            vars_[key] = var
+            ttk.Entry(row, textvariable=var, width=18).pack(side="left")
+        bat_var = tk.BooleanVar(value=bool(int(item.get("bat", 1))))
+        ttk.Checkbutton(dialog, text="Bật sản phẩm này trong chiến dịch",
+                        variable=bat_var).pack(anchor="w", padx=10, pady=6)
+
+        def save():
+            def num(key, cast=float):
+                try:
+                    return cast(vars_[key].get() or 0)
+                except ValueError:
+                    return cast(0)
+            data = {"gia_goc": num("gia_goc"),
+                    "phan_tram_giam": num("phan_tram_giam"),
+                    "so_luong": num("so_luong", int),
+                    "gioi_han_dat": num("gioi_han_dat", int),
+                    "gia_von": num("gia_von"),
+                    "bat": 1 if bat_var.get() else 0}
+            data["gia_sale"] = logic.flash_price(
+                data["gia_goc"], data["phan_tram_giam"])
+            self.db.update("flash_campaign_items", item["id"], data)
+            dialog.destroy()
+            self.refresh()
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+        ttk.Button(btns, text="Lưu", command=save).pack(side="left", padx=6)
+        ttk.Button(btns, text="Xóa khỏi chiến dịch",
+                   command=lambda: (self.db.delete(
+                       "flash_campaign_items", item["id"]),
+                       dialog.destroy(), self.refresh())).pack(side="left")
+
+    # ----- chỉnh sửa hàng loạt -----
+    def _bulk_kwargs(self):
+        kwargs = {}
+        if self.bulk_pct_var.get().strip():
+            kwargs["phan_tram_giam"] = float(self.bulk_pct_var.get())
+        if self.bulk_qty_var.get().strip():
+            kwargs["so_luong"] = int(float(self.bulk_qty_var.get()))
+        if self.bulk_limit_var.get().strip():
+            kwargs["gioi_han_dat"] = int(float(self.bulk_limit_var.get()))
+        return kwargs
+
+    def bulk_update(self):
+        if not self.checked:
+            messagebox.showinfo("Chưa chọn sản phẩm",
+                                "Hãy tích chọn sản phẩm cần cập nhật.")
+            return
+        try:
+            kwargs = self._bulk_kwargs()
+        except ValueError:
+            messagebox.showwarning("Số chưa đúng",
+                                   "Các ô % Giảm / Số Lượng / Giới Hạn "
+                                   "phải là số.")
+            return
+        if not kwargs:
+            messagebox.showinfo("Chưa nhập thông số",
+                                "Nhập ít nhất một ô % Giảm / Số Lượng / "
+                                "Giới Hạn rồi bấm Cập Nhật Hàng Loạt.")
+            return
+        self.db.bulk_update_campaign_items(sorted(self.checked), **kwargs)
+        self.refresh()
+
+    def bulk_toggle(self, bat):
+        if not self.checked:
+            messagebox.showinfo("Chưa chọn sản phẩm",
+                                "Hãy tích chọn sản phẩm cần Bật/Tắt.")
+            return
+        self.db.bulk_update_campaign_items(sorted(self.checked), bat=bat)
+        self.refresh()
+
+    # ----- lưu & mở Seller Centre -----
+    def save_and_open(self):
+        campaign = self.current_campaign()
+        shop = self.current_shop()
+        if not campaign or not shop:
+            messagebox.showinfo("Chưa có chiến dịch",
+                                "Hãy chọn shop và tạo chiến dịch trước.")
+            return
+        self.save_setup_quiet(campaign)
+        campaign = self.current_campaign()
+        items = self.db.campaign_items(campaign["id"])
+        checklist = logic.campaign_checklist(campaign, items)
+        dialog = tk.Toplevel(self)
+        dialog.title("Checklist tạo Flash Sale trên Seller Centre")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        text = tk.Text(dialog, width=88, height=20, wrap="word")
+        text.pack(fill="both", expand=True, padx=10, pady=8)
+        text.insert("1.0", checklist)
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+
+        def copy_checklist():
+            self.clipboard_clear()
+            self.clipboard_append(checklist)
+            messagebox.showinfo("Đã sao chép",
+                                "Đã sao chép checklist thông số.")
+        ttk.Button(btns, text="Sao chép checklist",
+                   command=copy_checklist).pack(side="left", padx=6)
+        ttk.Button(btns, text="Mở shop trong app",
+                   command=lambda: self.app.open_shop_window(shop)).pack(
+                       side="left")
+        ttk.Button(btns, text="Đóng", command=dialog.destroy).pack(
+            side="left", padx=6)
+        self.refresh()
+
+    def save_setup_quiet(self, campaign):
+        start = logic.to_iso(self.start_var.get().strip()) \
+            if self.start_var.get().strip() else campaign.get("bat_dau", "")
+        end = logic.to_iso(self.end_var.get().strip()) \
+            if self.end_var.get().strip() else campaign.get("ket_thuc", "")
+        status = self.campaign_status_var.get()
+        if status == "Đang dừng" and start:
+            status = "Lên lịch"
+            self.campaign_status_var.set(status)
+        self.db.update("flash_campaigns", campaign["id"], {
+            "bat_dau": start, "ket_thuc": end,
+            "lap_lai": self.repeat_var.get(), "trang_thai": status})
 
 class OrdersTab(CrudTab):
     table = "orders"
@@ -2191,6 +2644,13 @@ class TranslateTab(ttk.Frame):
         ttk.Button(btns, text="Quét ảnh bằng Google Lens",
                    command=lambda: open_url(logic.GOOGLE_LENS_URL)).pack(
                        side="left", padx=6)
+        ttk.Button(btns, text="AI dịch bằng Groq",
+                   command=self._translate_groq).pack(side="left")
+        ttk.Label(self, text="Bản dịch AI (kiểm tra lại trước khi dùng):",
+                  font=("Segoe UI", 11, "bold")).pack(anchor="w",
+                                                      pady=(10, 4))
+        self.ai_result = tk.Text(self, height=8, wrap="word")
+        self.ai_result.pack(fill="both", expand=True)
         ttk.Label(self, text="App không tự OCR và không gửi ảnh/văn bản "
                              "đi đâu — chỉ khi bạn bấm nút, trình duyệt "
                              "mở công cụ dịch của Google với văn bản đã "
@@ -2207,6 +2667,35 @@ class TranslateTab(ttk.Frame):
                                 "Hãy dán văn bản cần dịch trước.")
             return
         open_url(logic.translate_url(text, source=source))
+
+    def _translate_groq(self):
+        text = self.text.get("1.0", "end-1c").strip()
+        if not text:
+            messagebox.showinfo("Chưa có văn bản",
+                                "Hãy dán văn bản cần dịch trước.")
+            return
+        store = groq_ai.GroqKeyStore()
+        key = store.load_key()
+        if not key:
+            messagebox.showinfo(
+                "Chưa có khóa Groq",
+                "Vào Cài đặt (tab Sao lưu) → AI Groq để dán khóa miễn "
+                "phí của bạn trước.")
+            return
+        self.ai_result.delete("1.0", "end")
+        self.ai_result.insert("1.0", "Đang dịch bằng Groq AI…")
+
+        def worker():
+            try:
+                result = groq_ai.translate_text(
+                    key, text, model=store.load_model())
+            except groq_ai.GroqError as exc:
+                result = f"Không dịch được: {exc}"
+            def show():
+                self.ai_result.delete("1.0", "end")
+                self.ai_result.insert("1.0", result)
+            self.after(0, show)
+        threading.Thread(target=worker, daemon=True).start()
 
 
 class CopyProductsTab(ttk.Frame):
@@ -2265,6 +2754,16 @@ class CopyProductsTab(ttk.Frame):
                    command=self.duplicate_checked).pack(side="left")
         ttk.Button(bar, text="Xuất CSV/Excel đã chọn…",
                    command=self.export_checked).pack(side="left", padx=6)
+
+        ai_bar = ttk.Frame(self)
+        ai_bar.pack(fill="x", pady=(0, 6))
+        ttk.Button(ai_bar, text="AI viết lại (Groq)…",
+                   command=self.ai_rewrite).pack(side="left")
+        ttk.Button(ai_bar, text="Kiểm tra trùng lặp",
+                   command=self.check_duplicates).pack(side="left", padx=6)
+        ttk.Label(ai_bar, text="AI tạo nội dung khác biệt, đúng quy định "
+                               "sàn cho sản phẩm của bạn — kiểm tra lại "
+                               "trước khi đăng.").pack(side="left")
 
         self.tree = ttk.Treeview(
             self, columns=("chon", "stt", "ten", "nganh", "gia_kho",
@@ -2580,6 +3079,305 @@ class CopyProductsTab(ttk.Frame):
         ttk.Button(btns, text="Nhập CSV của shop nguồn rồi nhân bản…",
                    command=import_then_copy).pack(side="left")
 
+    # ----- AI Groq: viết lại khác biệt + kiểm tra trùng lặp -----
+    def _checked_products(self):
+        ids = sorted(self.checked)
+        if not ids:
+            product = self._selected_product()
+            ids = [product["id"]] if product else []
+        return [self.db.get("products", pid) for pid in ids]
+
+    def check_duplicates(self):
+        products = self._checked_products()
+        if not products:
+            messagebox.showinfo(
+                "Chưa chọn sản phẩm",
+                "Hãy tích chọn sản phẩm cần kiểm tra trùng lặp.")
+            return
+        all_products = self.db.list_all("products", "id ASC")
+        dialog = tk.Toplevel(self)
+        dialog.title("Kiểm tra nguy cơ trùng lặp nội dung")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(dialog, text="Ước lượng cục bộ so với kho sản phẩm của "
+                               "bạn (không phải kết luận của sàn):",
+                  wraplength=680).pack(anchor="w", padx=10, pady=8)
+        tree = ttk.Treeview(
+            dialog, columns=("ten", "diem", "muc", "giong"),
+            show="headings", height=min(10, len(products) + 1))
+        for key, title, width in [
+                ("ten", "Sản phẩm", 260), ("diem", "Độ giống", 80),
+                ("muc", "Nguy cơ", 90),
+                ("giong", "Giống nhất với", 260)]:
+            tree.heading(key, text=title)
+            tree.column(key, width=width)
+        tree.pack(fill="both", expand=True, padx=10)
+        for product in products:
+            risk = logic.duplicate_risk(product, all_products)
+            tree.insert("", "end", values=(
+                product.get("ten", ""), f"{risk['score']:.0%}",
+                risk["level"], risk["matched_name"] or "—"))
+        ttk.Label(dialog, text="Cách giảm nguy cơ bị coi là trùng lặp:",
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10,
+                                                      pady=(10, 2))
+        ttk.Label(dialog, text="\n".join(
+            "• " + s for s in logic.DUPLICATE_SUGGESTIONS),
+            wraplength=680, justify="left").pack(anchor="w", padx=10)
+        ttk.Button(dialog, text="Đóng", command=dialog.destroy).pack(
+            pady=10)
+
+    def ai_rewrite(self):
+        products = self._checked_products()
+        if not products:
+            messagebox.showinfo(
+                "Chưa chọn sản phẩm",
+                "Hãy tích chọn sản phẩm cần AI viết lại nội dung.")
+            return
+        store = groq_ai.GroqKeyStore()
+        if not store.has_key():
+            if messagebox.askyesno(
+                    "Chưa có khóa Groq",
+                    "Chưa nhập khóa Groq miễn phí của bạn.\n"
+                    "Mở Cài đặt (tab Sao lưu) để dán khóa ngay?"):
+                self.app.show_tab("Sao lưu")
+            return
+        shops = self.db.list_all("shops", "id ASC")
+        dialog = tk.Toplevel(self)
+        dialog.title("AI viết lại nội dung (Groq)")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(
+            dialog,
+            text=f"AI tạo nội dung khác biệt, đúng quy định sàn cho "
+                 f"{len(products)} sản phẩm của bạn. Nội dung gốc giữ "
+                 "nguyên cho tới khi bạn duyệt từng bản xem trước. "
+                 "Tiêu đề/mô tả sẽ được gửi tới Groq bằng khóa của bạn.",
+            wraplength=560).pack(anchor="w", padx=10, pady=8)
+        grid = ttk.Frame(dialog)
+        grid.pack(fill="x", padx=10)
+        ttk.Label(grid, text="Số phiên bản mỗi sản phẩm:").grid(
+            row=0, column=0, sticky="w", pady=4)
+        variants_var = tk.IntVar(value=1)
+        ttk.Spinbox(grid, from_=1, to=5, textvariable=variants_var,
+                    width=6).grid(row=0, column=1, sticky="w", pady=4)
+        ttk.Label(grid, text="Giọng văn:").grid(
+            row=1, column=0, sticky="w", pady=4)
+        tone_var = tk.StringVar(value=groq_ai.TONES[0])
+        ttk.Combobox(grid, textvariable=tone_var, values=groq_ai.TONES,
+                     state="readonly", width=22).grid(
+                         row=1, column=1, sticky="w", pady=4)
+        ttk.Label(grid, text="Shop đích (để AI cá nhân hóa):").grid(
+            row=2, column=0, sticky="w", pady=4)
+        shop_labels = ["(giữ shop hiện tại)"] + [
+            f"{s['id']} - {s['ten_shop']} ({s['san']})" for s in shops]
+        shop_var = tk.StringVar(value=shop_labels[0])
+        ttk.Combobox(grid, textvariable=shop_var, values=shop_labels,
+                     width=40).grid(row=2, column=1, sticky="w", pady=4)
+        keep_brand_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(grid, text="Giữ nguyên tên thương hiệu",
+                        variable=keep_brand_var).grid(
+                            row=3, column=0, columnspan=2, sticky="w",
+                            pady=4)
+        progress = ttk.Progressbar(dialog, mode="determinate")
+        progress.pack(fill="x", padx=10, pady=(10, 4))
+        status_var = tk.StringVar(value="Sẵn sàng.")
+        ttk.Label(dialog, textvariable=status_var, wraplength=560).pack(
+            anchor="w", padx=10)
+        cancel_event = threading.Event()
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+        start_btn = ttk.Button(btns, text="Bắt đầu viết lại")
+        start_btn.pack(side="left", padx=6)
+        cancel_btn = ttk.Button(btns, text="Hủy", state="disabled",
+                                command=cancel_event.set)
+        cancel_btn.pack(side="left")
+        result_queue = queue.Queue()
+
+        def worker():
+            key = store.load_key()
+            model = store.load_model()
+            shop_label = shop_var.get()
+            target_shop = None
+            if " - " in shop_label:
+                target_shop = self.db.get(
+                    "shops", int(shop_label.split(" - ")[0]))
+            total = len(products) * max(1, variants_var.get())
+            done = 0
+            results = []
+            for product in products:
+                for variant in range(max(1, variants_var.get())):
+                    if cancel_event.is_set():
+                        result_queue.put(("cancelled", results))
+                        return
+                    result_queue.put((
+                        "progress", done, total,
+                        f"Đang viết: {product.get('ten', '')} "
+                        f"(phiên bản {variant + 1})…"))
+                    try:
+                        rewritten = groq_ai.rewrite_product(
+                            key, product, tone=tone_var.get(),
+                            shop_name=(target_shop["ten_shop"]
+                                       if target_shop else ""),
+                            variant_index=variant,
+                            keep_brand=keep_brand_var.get(),
+                            platform=(target_shop["san"] if target_shop
+                                      else product.get("san", "")),
+                            model=model)
+                    except groq_ai.GroqError as exc:
+                        result_queue.put(("error", str(exc), results))
+                        return
+                    results.append((product, variant, target_shop,
+                                    rewritten))
+                    done += 1
+                    result_queue.put(("progress", done, total, ""))
+                    # Giãn nhịp để tôn trọng hạn mức miễn phí của Groq.
+                    if done < total:
+                        cancel_event.wait(1.2)
+            result_queue.put(("done", results))
+
+        def poll():
+            try:
+                while True:
+                    item = result_queue.get_nowait()
+                    if item[0] == "progress":
+                        _tag, done, total, msg = item
+                        progress.configure(maximum=total, value=done)
+                        if msg:
+                            status_var.set(msg)
+                    elif item[0] == "done":
+                        dialog.destroy()
+                        self._preview_ai_results(item[1])
+                        return
+                    elif item[0] == "cancelled":
+                        dialog.destroy()
+                        if item[1]:
+                            self._preview_ai_results(item[1])
+                        return
+                    elif item[0] == "error":
+                        dialog.destroy()
+                        messagebox.showerror("AI Groq dừng lại", item[1])
+                        if item[2]:
+                            self._preview_ai_results(item[2])
+                        return
+            except queue.Empty:
+                pass
+            if dialog.winfo_exists():
+                dialog.after(200, poll)
+
+        def start():
+            start_btn.configure(state="disabled")
+            cancel_btn.configure(state="normal")
+            threading.Thread(target=worker, daemon=True).start()
+            dialog.after(200, poll)
+        start_btn.configure(command=start)
+
+    def _preview_ai_results(self, results):
+        if not results:
+            return
+        all_products = self.db.list_all("products", "id ASC")
+        state = {"index": 0, "saved": 0}
+        dialog = tk.Toplevel(self)
+        dialog.title("Xem trước nội dung AI viết lại")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        header_var = tk.StringVar()
+        ttk.Label(dialog, textvariable=header_var, wraplength=860,
+                  font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=10,
+                                                      pady=8)
+        panes = ttk.Frame(dialog)
+        panes.pack(fill="both", expand=True, padx=10)
+        old_text = tk.Text(panes, width=52, height=18, wrap="word")
+        old_text.pack(side="left", fill="both", expand=True)
+        new_text = tk.Text(panes, width=52, height=18, wrap="word")
+        new_text.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        risk_var = tk.StringVar()
+        ttk.Label(dialog, textvariable=risk_var, wraplength=860).pack(
+            anchor="w", padx=10, pady=6)
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+
+        def show_current():
+            product, variant, target_shop, rewritten = \
+                results[state["index"]]
+            header_var.set(
+                f"{state['index'] + 1}/{len(results)} — "
+                f"{product.get('ten', '')} (phiên bản {variant + 1}, "
+                f"model {rewritten.get('model', '')})")
+            old_text.delete("1.0", "end")
+            old_text.insert(
+                "1.0", "BẢN GỐC\n\n" + product.get("ten", "") + "\n\n"
+                + product.get("ghi_chu", ""))
+            new_text.delete("1.0", "end")
+            new_text.insert(
+                "1.0", "BẢN AI VIẾT LẠI (sửa trực tiếp được)\n\n"
+                + rewritten["title"] + "\n\n" + rewritten["description"]
+                + "\n\nTừ khóa: " + ", ".join(rewritten["keywords"]))
+            before = logic.duplicate_risk(product, all_products)
+            after_product = dict(product, ten=rewritten["title"],
+                                 ghi_chu=rewritten["description"])
+            after = logic.duplicate_risk(after_product, all_products)
+            risk_var.set(
+                f"Nguy cơ trùng lặp trong kho: trước {before['score']:.0%}"
+                f" ({before['level']}) → sau khi viết lại "
+                f"{after['score']:.0%} ({after['level']}). "
+                "Kiểm tra thông số/thương hiệu đúng thực tế trước khi lưu.")
+
+        def edited_content():
+            raw = new_text.get("1.0", "end-1c")
+            raw = raw.replace("BẢN AI VIẾT LẠI (sửa trực tiếp được)\n\n",
+                              "", 1)
+            parts = raw.split("\n\n", 1)
+            title = parts[0].strip()
+            desc = parts[1] if len(parts) > 1 else ""
+            desc = desc.split("\n\nTừ khóa:")[0].strip()
+            return title, desc
+
+        def advance():
+            state["index"] += 1
+            if state["index"] >= len(results):
+                dialog.destroy()
+                self.refresh()
+                self.app.refresh_dashboard()
+                messagebox.showinfo(
+                    "Đã duyệt xong",
+                    f"Đã lưu/áp dụng {state['saved']}/"
+                    f"{len(results)} bản AI viết lại.")
+            else:
+                show_current()
+
+        def save_version():
+            product, variant, target_shop, rewritten = \
+                results[state["index"]]
+            title, desc = edited_content()
+            shop_suffix = (f" — {target_shop['ten_shop']}"
+                           if target_shop else "")
+            self.db.insert("product_versions", {
+                "product_id": product["id"],
+                "ten_phien_ban": f"AI Groq {variant + 1}{shop_suffix}",
+                "ten": title, "mo_ta": desc,
+                "gia": product.get("gia", 0),
+                "anh_url": product.get("anh_url", ""),
+                "ghi_chu": "Từ khóa: " + ", ".join(rewritten["keywords"])})
+            state["saved"] += 1
+            advance()
+
+        def apply_draft():
+            product, _variant, _shop, _rewritten = \
+                results[state["index"]]
+            title, desc = edited_content()
+            self.db.update("products", product["id"],
+                           {"ten": title, "ghi_chu": desc})
+            state["saved"] += 1
+            advance()
+
+        ttk.Button(btns, text="Lưu thành phiên bản",
+                   command=save_version).pack(side="left", padx=4)
+        ttk.Button(btns, text="Áp dụng vào sản phẩm này",
+                   command=apply_draft).pack(side="left", padx=4)
+        ttk.Button(btns, text="Bỏ qua bản này",
+                   command=advance).pack(side="left", padx=4)
+        show_current()
+
     def manage_versions(self):
         product = self._selected_product()
         if not product:
@@ -2617,6 +3415,7 @@ class BackupTab(ttk.Frame):
                    command=self.sample).pack(side="left")
         ttk.Button(btns, text="Mở thư mục dữ liệu",
                    command=self.open_folder).pack(side="left", padx=8)
+        self._build_groq_settings()
         ttk.Label(self, text="An toàn: app không đọc/lưu mật khẩu, không "
                              "tự đăng nhập, không seeding/nhắn tin hàng "
                              "loạt, không tự đẩy sản phẩm/tạo Flash "
@@ -2628,6 +3427,120 @@ class BackupTab(ttk.Frame):
                              "do bạn tự xác nhận trên trang Seller Centre "
                              "chính thức.",
                   wraplength=720).pack(anchor="w", pady=12)
+
+    # ----- Cài đặt AI Groq (khóa của chính người dùng) -----
+    def _build_groq_settings(self):
+        self.groq_store = groq_ai.GroqKeyStore()
+        frame = ttk.LabelFrame(
+            self, text="AI Groq — viết lại nội dung sản phẩm (tùy chọn)",
+            padding=10)
+        frame.pack(fill="x", pady=12)
+        ttk.Label(
+            frame,
+            text="Dùng khóa Groq MIỄN PHÍ của chính bạn để AI viết lại "
+                 "tiêu đề/mô tả khác biệt, đúng quy định sàn cho sản phẩm "
+                 "của bạn (tab Sao chép SP) và dịch mô tả. Khóa chỉ lưu "
+                 "mã hóa trên máy này, không đưa vào sao lưu, chỉ gửi "
+                 "kèm tiêu đề/mô tả sản phẩm bạn chọn tới api.groq.com.",
+            wraplength=720).pack(anchor="w")
+        row = ttk.Frame(frame)
+        row.pack(fill="x", pady=(8, 4))
+        ttk.Label(row, text="Khóa Groq:", width=14).pack(side="left")
+        self.groq_key_var = tk.StringVar()
+        self.groq_key_entry = ttk.Entry(
+            row, textvariable=self.groq_key_var, show="•", width=46)
+        self.groq_key_entry.pack(side="left", fill="x", expand=True)
+        self.groq_show_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(row, text="Hiện", variable=self.groq_show_var,
+                        command=self._toggle_groq_key_visibility).pack(
+                            side="left", padx=6)
+        row2 = ttk.Frame(frame)
+        row2.pack(fill="x", pady=4)
+        ttk.Label(row2, text="Model:", width=14).pack(side="left")
+        self.groq_model_var = tk.StringVar(
+            value=self.groq_store.load_model())
+        ttk.Combobox(
+            row2, textvariable=self.groq_model_var, width=34,
+            values=[groq_ai.DEFAULT_MODEL] + groq_ai.FALLBACK_MODELS).pack(
+                side="left")
+        ttk.Label(row2, text="(model không khả dụng sẽ tự chuyển dự "
+                             "phòng)").pack(side="left", padx=6)
+        btns = ttk.Frame(frame)
+        btns.pack(anchor="w", pady=6)
+        ttk.Button(btns, text="Lưu khóa", command=self._save_groq_key
+                   ).pack(side="left")
+        ttk.Button(btns, text="Kiểm tra khóa",
+                   command=self._test_groq_key).pack(side="left", padx=6)
+        ttk.Button(btns, text="Xóa khóa", command=self._delete_groq_key
+                   ).pack(side="left")
+        ttk.Button(btns, text="Tạo khóa miễn phí (console.groq.com)",
+                   command=lambda: open_url(groq_ai.GROQ_KEYS_URL)).pack(
+                       side="left", padx=6)
+        self.groq_status_var = tk.StringVar()
+        ttk.Label(frame, textvariable=self.groq_status_var,
+                  wraplength=720).pack(anchor="w")
+        self._refresh_groq_status()
+
+    def _refresh_groq_status(self):
+        if self.groq_store.has_key():
+            where = ("đã lưu mã hóa DPAPI trên máy này (chỉ tài khoản "
+                     "Windows này đọc được)"
+                     if self.groq_store.encrypted else
+                     "đã lưu trên máy này — CẢNH BÁO: hệ điều hành này "
+                     "không có DPAPI nên khóa chưa được mã hóa thật, "
+                     "chỉ dùng để thử nghiệm")
+            self.groq_status_var.set(f"Trạng thái: khóa Groq {where}. "
+                                     "Ô nhập để trống khi sửa/thay khóa.")
+        else:
+            self.groq_status_var.set(
+                "Trạng thái: chưa có khóa Groq. Bấm 'Tạo khóa miễn phí', "
+                "đăng nhập Groq, tạo API key rồi dán vào ô trên.")
+
+    def _toggle_groq_key_visibility(self):
+        self.groq_key_entry.configure(
+            show="" if self.groq_show_var.get() else "•")
+
+    def _save_groq_key(self):
+        key = self.groq_key_var.get().strip()
+        if key:
+            try:
+                self.groq_store.save_key(key)
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror("Không lưu được khóa", str(exc))
+                return
+            self.groq_key_var.set("")
+        self.groq_store.save_model(self.groq_model_var.get())
+        self._refresh_groq_status()
+        messagebox.showinfo(
+            "Đã lưu cài đặt AI",
+            "Khóa Groq (nếu vừa nhập) đã lưu trên máy này. "
+            "Bấm 'Kiểm tra khóa' để chắc chắn dùng được.")
+
+    def _delete_groq_key(self):
+        if messagebox.askyesno("Xóa khóa Groq?",
+                               "Xóa khóa Groq đã lưu trên máy này?"):
+            self.groq_store.delete_key()
+            self.groq_key_var.set("")
+            self._refresh_groq_status()
+
+    def _test_groq_key(self):
+        key = self.groq_key_var.get().strip() \
+            or self.groq_store.load_key()
+        if not key:
+            messagebox.showinfo("Chưa có khóa",
+                                "Hãy dán khóa Groq rồi bấm Lưu khóa.")
+            return
+        self.groq_status_var.set("Đang kiểm tra khóa với Groq…")
+
+        def worker():
+            try:
+                used = groq_ai.test_key(key, self.groq_model_var.get())
+                msg = (f"Khóa Groq dùng được (model {used}). "
+                       "Vào tab Sao chép SP để AI viết lại nội dung.")
+            except groq_ai.GroqError as exc:
+                msg = f"Khóa chưa dùng được: {exc}"
+            self.after(0, lambda: self.groq_status_var.set(msg))
+        threading.Thread(target=worker, daemon=True).start()
 
     def refresh(self):
         pass  # Tab sao lưu không có danh sách cần làm mới.
@@ -2765,7 +3678,7 @@ class App(tk.Tk):
         ("Kho sản phẩm", ProductsTab),
         ("Sao chép SP", CopyProductsTab),
         ("Đẩy sản phẩm", BumpTab),
-        ("Flash Sale", FlashTab),
+        ("Flash Sale", FlashCampaignTab),
         ("Khuyến mãi", PromotionsTab),
         ("Đơn hàng", OrdersTab),
         ("Khách & Tin nhắn", CustomersTab),

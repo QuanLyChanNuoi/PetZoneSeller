@@ -36,7 +36,12 @@ TABLES = {
                              "ten_shop", "lien_he_luc", "ghi_chu"],
     "products": ["ten", "sku", "gia", "ton_kho", "san", "shop_id", "ten_shop",
                  "link", "anh_url", "trang_thai", "ghi_chu",
-                 "nganh_hang", "video_url", "sizechart"],
+                 "nganh_hang", "video_url", "sizechart", "gia_von"],
+    "flash_campaigns": ["shop_id", "ten_shop", "san", "ten", "trang_thai",
+                        "bat_dau", "ket_thuc", "lap_lai", "ghi_chu"],
+    "flash_campaign_items": ["campaign_id", "product_id", "ten_san_pham",
+                             "gia_goc", "phan_tram_giam", "gia_sale",
+                             "so_luong", "gioi_han_dat", "bat", "gia_von"],
     "bump_schedules": ["ten_nhom", "shop_id", "ten_shop", "san",
                        "product_ids", "next_at", "last_at", "cycle_hours",
                        "trang_thai", "ghi_chu"],
@@ -182,6 +187,31 @@ CREATE TABLE IF NOT EXISTS remarketing_contacts (
     lien_he_luc TEXT DEFAULT '',
     ghi_chu TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS flash_campaigns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shop_id INTEGER,
+    ten_shop TEXT DEFAULT '',
+    san TEXT DEFAULT 'Shopee',
+    ten TEXT NOT NULL,
+    trang_thai TEXT DEFAULT 'Đang dừng',
+    bat_dau TEXT DEFAULT '',
+    ket_thuc TEXT DEFAULT '',
+    lap_lai TEXT DEFAULT 'Không lặp',
+    ghi_chu TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS flash_campaign_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER,
+    product_id INTEGER,
+    ten_san_pham TEXT DEFAULT '',
+    gia_goc REAL DEFAULT 0,
+    phan_tram_giam REAL DEFAULT 0,
+    gia_sale REAL DEFAULT 0,
+    so_luong INTEGER DEFAULT 0,
+    gioi_han_dat INTEGER DEFAULT 0,
+    bat INTEGER DEFAULT 1,
+    gia_von REAL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS images (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     url TEXT NOT NULL,
@@ -260,6 +290,9 @@ class Database:
             if col not in product_cols:
                 self.conn.execute(
                     f"ALTER TABLE products ADD COLUMN {col} TEXT DEFAULT ''")
+        if "gia_von" not in product_cols:
+            self.conn.execute(
+                "ALTER TABLE products ADD COLUMN gia_von REAL DEFAULT 0")
 
     def close(self):
         self.conn.close()
@@ -508,6 +541,80 @@ class Database:
             created.append(self.insert("flash_sales", row))
         return created
 
+    # ---------- Chiến dịch Flash Sale theo shop ----------
+    def campaigns_of_shop(self, shop_id) -> list[dict]:
+        return [c for c in self.list_all("flash_campaigns", "id ASC")
+                if c.get("shop_id") == shop_id]
+
+    def campaign_items(self, campaign_id) -> list[dict]:
+        return [i for i in self.list_all("flash_campaign_items", "id ASC")
+                if i.get("campaign_id") == campaign_id]
+
+    def add_campaign_item(self, campaign_id, product_id,
+                          phan_tram_giam=10, so_luong=10,
+                          gioi_han_dat=0) -> int:
+        product = self.get("products", product_id)
+        if not product:
+            raise ValueError("Không tìm thấy sản phẩm.")
+        item = {
+            "campaign_id": campaign_id, "product_id": product_id,
+            "ten_san_pham": product.get("ten", ""),
+            "gia_goc": product.get("gia", 0),
+            "phan_tram_giam": phan_tram_giam,
+            "gia_sale": logic.flash_price(product.get("gia"),
+                                          phan_tram_giam),
+            "so_luong": so_luong, "gioi_han_dat": gioi_han_dat,
+            "bat": 1, "gia_von": product.get("gia_von", 0) or 0,
+        }
+        return self.insert("flash_campaign_items", item)
+
+    def bulk_update_campaign_items(self, item_ids, phan_tram_giam=None,
+                                   so_luong=None, gioi_han_dat=None,
+                                   bat=None) -> list[dict]:
+        """Chỉnh sửa hàng loạt các dòng đã chọn trong chiến dịch."""
+        items = [self.get("flash_campaign_items", i) for i in item_ids]
+        items = [i for i in items if i]
+        updated = logic.apply_bulk_flash(
+            items, phan_tram_giam=phan_tram_giam, so_luong=so_luong,
+            gioi_han_dat=gioi_han_dat, bat=bat)
+        for row in updated:
+            self.update("flash_campaign_items", row["id"], {
+                k: row[k] for k in TABLES["flash_campaign_items"]})
+        return updated
+
+    def duplicate_campaign(self, campaign_id, target_shop_id=None,
+                           day_offset=0) -> int:
+        """Nhân bản chiến dịch sang ngày khác và/hoặc shop khác."""
+        from datetime import timedelta
+
+        base = self.get("flash_campaigns", campaign_id)
+        if not base:
+            raise ValueError("Không tìm thấy chiến dịch.")
+        row = {k: base.get(k, "") for k in TABLES["flash_campaigns"]}
+        if target_shop_id:
+            shop = self.get("shops", target_shop_id)
+            if shop:
+                row["shop_id"] = shop["id"]
+                row["ten_shop"] = shop["ten_shop"]
+                row["san"] = shop["san"]
+        for key in ("bat_dau", "ket_thuc"):
+            moment = logic.parse_datetime(row.get(key))
+            if moment and day_offset:
+                row[key] = logic.to_iso(moment + timedelta(days=day_offset))
+        row["ten"] = (base.get("ten") or "Flash Sale") + " (bản sao)"
+        row["trang_thai"] = "Lên lịch" if row.get("bat_dau") else "Đang dừng"
+        new_id = self.insert("flash_campaigns", row)
+        for item in self.campaign_items(campaign_id):
+            self.insert("flash_campaign_items", {
+                k: (new_id if k == "campaign_id" else item.get(k, ""))
+                for k in TABLES["flash_campaign_items"]})
+        return new_id
+
+    def delete_campaign(self, campaign_id) -> None:
+        for item in self.campaign_items(campaign_id):
+            self.delete("flash_campaign_items", item["id"])
+        self.delete("flash_campaigns", campaign_id)
+
     def task_list(self, now=None, low_stock_threshold: int = 5) -> list[dict]:
         """Trung tâm việc cần làm: gom từ dữ liệu đã ghi, không quét sàn."""
         from datetime import timedelta
@@ -534,6 +641,20 @@ class Database:
                     "noi_dung": f"Flash Sale '{flash['ten_san_pham']}' "
                                 f"bắt đầu {logic.format_datetime(start)}",
                     "han": flash.get("bat_dau", "")})
+        for campaign in self.list_all("flash_campaigns", "bat_dau ASC"):
+            if campaign.get("trang_thai") == "Đang dừng":
+                continue
+            nxt = logic.next_campaign_start(campaign, moment)
+            if nxt and moment <= nxt <= soon:
+                tasks.append({
+                    "loai": "Flash Sale (chiến dịch)",
+                    "shop_id": campaign.get("shop_id"),
+                    "ten_shop": campaign.get("ten_shop", ""),
+                    "san": campaign.get("san", ""),
+                    "noi_dung": f"Chiến dịch '{campaign['ten']}' chạy "
+                                f"{logic.format_datetime(nxt)} — mở shop "
+                                "tạo Flash Sale trên Seller Centre",
+                    "han": logic.to_iso(nxt)})
         for promo in self.list_all("promotions", "bat_dau ASC"):
             if promo.get("trang_thai") not in ("Đã lên lịch", "Đang chạy"):
                 continue

@@ -10,6 +10,7 @@ import csv
 import html
 import io
 import re
+import unicodedata
 from datetime import datetime, timedelta
 
 PLATFORMS = ["Shopee", "TikTok Shop", "Lazada", "Tiki", "Zalo", "Khác"]
@@ -613,3 +614,219 @@ def parse_product_link(url: str) -> dict:
     name = re.sub(r"\s+\d{6,}$", "", name).strip()
     result["ten_goi_y"] = name[:1].upper() + name[1:] if name else ""
     return result
+
+
+# ---------- Kiểm tra nguy cơ trùng lặp nội dung (cục bộ, không AI) ----------
+DUPLICATE_SUGGESTIONS = [
+    "Viết tiêu đề/mô tả thật khác (dùng AI Groq viết lại rồi tự kiểm tra, "
+    "giữ đúng thông số sản phẩm của bạn).",
+    "Dùng ảnh bìa riêng cho từng shop (chụp lại hoặc chèn khung/nhãn "
+    "khác nhau ở tab Ảnh sản phẩm).",
+    "Đặt giá, tồn kho và SKU riêng cho từng shop/sàn.",
+    "Điền đầy đủ thuộc tính/ngành hàng, video và sizechart nếu có.",
+    "Không đăng dồn dập nhiều sản phẩm giống nhau cùng một lúc; giãn "
+    "thời gian đăng giữa các shop.",
+    "Đăng tay qua Seller Centre chính thức và kiểm tra lại nội dung "
+    "trước khi bấm đăng.",
+]
+
+
+def normalize_vietnamese_tokens(text) -> set:
+    """Chuẩn hóa tiếng Việt thành tập từ (bỏ dấu, thường hóa) để so sánh."""
+    text = unicodedata.normalize("NFD", str(text or ""))
+    text = "".join(c for c in text
+                   if unicodedata.category(c) != "Mn")
+    text = text.replace("đ", "d").replace("Đ", "D").casefold()
+    return set(re.findall(r"[a-z0-9]+", text))
+
+
+def _jaccard(a: set, b: set) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def content_similarity(title_a, desc_a, title_b, desc_b) -> float:
+    """Độ giống nội dung 0..1 (tiêu đề nặng hơn mô tả)."""
+    title_score = _jaccard(normalize_vietnamese_tokens(title_a),
+                           normalize_vietnamese_tokens(title_b))
+    desc_score = _jaccard(normalize_vietnamese_tokens(desc_a),
+                          normalize_vietnamese_tokens(desc_b))
+    if not normalize_vietnamese_tokens(desc_a) or \
+            not normalize_vietnamese_tokens(desc_b):
+        return round(title_score, 4)
+    return round(0.6 * title_score + 0.4 * desc_score, 4)
+
+
+def duplicate_risk_level(score: float) -> str:
+    if score >= 0.65:
+        return "cao"
+    if score >= 0.4:
+        return "trung bình"
+    return "thấp"
+
+
+def duplicate_risk(product: dict, others: list[dict]) -> dict:
+    """So bản nháp với các sản phẩm khác trong kho của chính người dùng.
+
+    Trả về {score, level, matched_id, matched_name, suggestions}.
+    Đây là ước lượng cục bộ để tự rà soát nội dung, không phải kết luận
+    của sàn.
+    """
+    best = {"score": 0.0, "matched_id": None, "matched_name": ""}
+    for other in others or []:
+        if other.get("id") is not None and \
+                other.get("id") == product.get("id"):
+            continue
+        score = content_similarity(
+            product.get("ten", ""), product.get("ghi_chu", ""),
+            other.get("ten", ""), other.get("ghi_chu", ""))
+        if score > best["score"]:
+            best = {"score": score, "matched_id": other.get("id"),
+                    "matched_name": other.get("ten", "")}
+    best["level"] = duplicate_risk_level(best["score"])
+    best["suggestions"] = list(DUPLICATE_SUGGESTIONS)
+    return best
+
+
+# ---------- Chiến dịch Flash Sale theo shop ----------
+CAMPAIGN_STATUSES = ["Đang dừng", "Lên lịch", "Đang chạy"]
+CAMPAIGN_REPEATS = ["Không lặp", "Hằng ngày", "Hằng tuần"]
+
+
+def flash_price(gia_goc, phan_tram_giam) -> float:
+    """Giá Flash Sale từ giá gốc và % giảm (làm tròn tới 100đ)."""
+    goc = parse_money(gia_goc)
+    try:
+        pct = float(phan_tram_giam or 0)
+    except (TypeError, ValueError):
+        pct = 0.0
+    pct = max(0.0, min(99.0, pct))
+    price = goc * (100.0 - pct) / 100.0
+    return float(round(price / 100.0) * 100)
+
+
+def apply_bulk_flash(items: list[dict], phan_tram_giam=None,
+                     so_luong=None, gioi_han_dat=None,
+                     bat=None) -> list[dict]:
+    """Áp dụng chỉnh sửa hàng loạt lên các dòng chiến dịch đã chọn.
+
+    Chỉ sửa trường được truyền vào (không None); giá Flash Sale tự tính
+    lại từ giá gốc và % giảm. Trả về danh sách dict mới.
+    """
+    updated = []
+    for item in items or []:
+        row = dict(item)
+        if phan_tram_giam is not None:
+            try:
+                pct = float(phan_tram_giam)
+            except (TypeError, ValueError):
+                pct = 0.0
+            row["phan_tram_giam"] = max(0.0, min(99.0, pct))
+        row["gia_sale"] = flash_price(row.get("gia_goc"),
+                                      row.get("phan_tram_giam"))
+        if so_luong is not None:
+            row["so_luong"] = max(0, int(so_luong))
+        if gioi_han_dat is not None:
+            # 0 = không hạn mức đặt hàng mỗi khách.
+            row["gioi_han_dat"] = max(0, int(gioi_han_dat))
+        if bat is not None:
+            row["bat"] = 1 if bat else 0
+        updated.append(row)
+    return updated
+
+
+def validate_campaign_item(item: dict, ton_kho=None) -> list[str]:
+    """Cảnh báo cho 1 dòng sản phẩm trong chiến dịch Flash Sale."""
+    warnings = []
+    goc, sale = parse_money(item.get("gia_goc")), \
+        parse_money(item.get("gia_sale"))
+    gia_von = parse_money(item.get("gia_von"))
+    so_luong = int(item.get("so_luong") or 0)
+    gioi_han = int(item.get("gioi_han_dat") or 0)
+    if goc <= 0:
+        warnings.append("Chưa có giá gốc.")
+    if sale <= 0:
+        warnings.append("Giá Flash Sale phải lớn hơn 0.")
+    elif goc > 0 and sale >= goc:
+        warnings.append("Giá Flash Sale cao hơn hoặc bằng giá gốc.")
+    if gia_von > 0 and 0 < sale < gia_von:
+        warnings.append(
+            f"Giá Flash Sale ({format_money(sale)}) thấp hơn giá vốn "
+            f"({format_money(gia_von)}) — bán sẽ lỗ.")
+    if so_luong <= 0:
+        warnings.append("Số lượng Flash Sale phải lớn hơn 0.")
+    if ton_kho is not None and so_luong > int(ton_kho or 0):
+        warnings.append(
+            f"Số lượng Flash Sale ({so_luong}) vượt tồn kho "
+            f"({int(ton_kho or 0)}).")
+    if gioi_han < 0:
+        warnings.append("Giới hạn đặt hàng không được âm "
+                        "(0 = không hạn mức).")
+    elif gioi_han > 0 and so_luong > 0 and gioi_han > so_luong:
+        warnings.append("Giới hạn đặt hàng mỗi khách lớn hơn tổng số "
+                        "lượng Flash Sale.")
+    return warnings
+
+
+def campaign_status_at(campaign: dict, now=None) -> str:
+    """Trạng thái hiển thị theo lịch: Đang dừng/Lên lịch/Đang chạy."""
+    if (campaign or {}).get("trang_thai") == "Đang dừng":
+        return "Đang dừng"
+    moment = now or datetime.now()
+    start = parse_datetime(campaign.get("bat_dau"))
+    end = parse_datetime(campaign.get("ket_thuc"))
+    if start and moment < start:
+        return "Lên lịch"
+    if start and end and start <= moment <= end:
+        return "Đang chạy"
+    if end and moment > end:
+        repeat = campaign.get("lap_lai") or "Không lặp"
+        return "Lên lịch" if repeat != "Không lặp" else "Đang dừng"
+    return campaign.get("trang_thai") or "Đang dừng"
+
+
+def next_campaign_start(campaign: dict, now=None):
+    """Giờ chạy kế tiếp (xét lặp hằng ngày/tuần), None nếu không còn."""
+    moment = now or datetime.now()
+    start = parse_datetime(campaign.get("bat_dau"))
+    if not start:
+        return None
+    if start >= moment:
+        return start
+    repeat = campaign.get("lap_lai") or "Không lặp"
+    if repeat == "Không lặp":
+        return None
+    step = timedelta(days=1 if repeat == "Hằng ngày" else 7)
+    nxt = start
+    while nxt < moment:
+        nxt += step
+    return nxt
+
+
+def campaign_checklist(campaign: dict, items: list[dict]) -> str:
+    """Checklist thông số để người dùng tạo Flash Sale thật trên sàn."""
+    lines = [
+        f"CHIẾN DỊCH FLASH SALE: {campaign.get('ten', '')}",
+        f"Shop: {campaign.get('ten_shop', '')} ({campaign.get('san', '')})",
+        f"Khung giờ: {format_datetime(campaign.get('bat_dau'))} → "
+        f"{format_datetime(campaign.get('ket_thuc'))}"
+        f" · Lặp lại: {campaign.get('lap_lai') or 'Không lặp'}",
+        "",
+        "Tạo trên Seller Centre chính thức với thông số sau "
+        "(chỉ các sản phẩm đang Bật):",
+    ]
+    active = [i for i in items or [] if int(i.get("bat", 1))]
+    if not active:
+        lines.append("• (chưa có sản phẩm nào đang bật)")
+    for idx, item in enumerate(active, start=1):
+        limit = int(item.get("gioi_han_dat") or 0)
+        lines.append(
+            f"{idx}. {item.get('ten_san_pham', '')} — giá gốc "
+            f"{format_money(item.get('gia_goc'))}, giảm "
+            f"{float(item.get('phan_tram_giam') or 0):g}% → giá Flash "
+            f"Sale {format_money(item.get('gia_sale'))}, số lượng "
+            f"{int(item.get('so_luong') or 0)}, giới hạn đặt hàng: "
+            f"{limit if limit else 'không hạn mức'}")
+    lines += ["", "Kiểm tra lại giá/tồn kho trên sàn trước khi bấm tạo."]
+    return "\n".join(lines)

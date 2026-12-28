@@ -98,6 +98,57 @@ Dữ liệu lưu ngay trên máy của bạn tại:
   cột Tên | Ngành hàng, Ảnh, Video, Sizechart | Giá & Kho | Mô tả |
   Hành động, nút xóa/nhân bản/xuất CSV đã chọn, bấm đúp để sửa dòng.
 
+- **Chiến dịch Flash Sale theo shop** (tab "Flash Sale"): chọn shop →
+  danh sách chiến dịch của shop (nhiều chiến dịch, trạng thái Đang
+  chạy/Đang dừng/Lên lịch), **Thêm Sản Phẩm** từ kho của shop, bảng sản
+  phẩm trong chiến dịch (giá gốc, % giảm, giá Flash Sale tự tính, số
+  lượng Flash Sale, giới hạn đặt hàng/khách — 0 là không hạn mức,
+  bật/tắt từng sản phẩm, cảnh báo giá sale thấp hơn giá vốn/tồn kho
+  không đủ), thanh **Chỉnh Sửa Hàng Loạt** đúng 3 ô % Giảm / Số Lượng /
+  Giới Hạn + **Cập Nhật Hàng Loạt** + **Bật/Tắt** cho sản phẩm đã chọn,
+  tab **Thiết Lập FlashSale** (khung giờ, lặp hằng ngày/tuần, nhân bản
+  chiến dịch sang ngày khác/shop khác). Nút **Lưu & Mở Seller Centre
+  để tạo** mở đúng shop kèm checklist thông số từng sản phẩm để bạn tạo
+  thật; chiến dịch lưu cục bộ, mục Việc cần làm nhắc trước giờ chạy.
+  App **không tự tạo Flash Sale trên sàn**.
+- **AI Groq viết lại nội dung** (tùy chọn, tab "Sao chép SP" → nút
+  **AI viết lại (Groq)** + **Kiểm tra trùng lặp**; tab Hỗ trợ dịch có
+  **AI dịch bằng Groq**): xem mục riêng bên dưới.
+
+## AI Groq (tùy chọn, dùng khóa miễn phí của bạn)
+
+Mục đích: tạo tiêu đề/mô tả **khác biệt, đúng quy định sàn** cho sản
+phẩm của chính bạn khi đăng sang shop/sàn khác, tránh bị coi là đăng
+trùng lặp; kèm kiểm tra độ giống nội dung trong kho và dịch mô tả
+Trung/Anh → Việt.
+
+1. Tạo khóa miễn phí tại https://console.groq.com/keys (đăng nhập
+   Groq, bấm Create API Key).
+2. Trong app: **Cài đặt** (tab Sao lưu) → mục **AI Groq** → dán khóa →
+   **Lưu khóa** → **Kiểm tra khóa**. Model mặc định
+   `llama-3.3-70b-versatile`; model không khả dụng app tự chuyển model
+   dự phòng.
+3. Tab **Sao chép SP**: tích chọn sản phẩm → **AI viết lại (Groq)** →
+   chọn số phiên bản/shop đích/giọng văn → xem trước từng bản (sửa trực
+   tiếp được, kèm điểm nguy cơ trùng lặp trước/sau) → **Lưu thành phiên
+   bản** hoặc **Áp dụng vào sản phẩm**. Nút **Kiểm tra trùng lặp** chấm
+   độ giống với kho của bạn kèm gợi ý (ảnh bìa riêng, giá/kho/SKU riêng,
+   thuộc tính đầy đủ, không đăng dồn dập, đăng tay qua Seller Centre).
+
+An toàn khóa & dữ liệu:
+
+- Khóa chỉ lưu **mã hóa DPAPI trên máy Windows của bạn** (chỉ tài
+  khoản Windows đó giải mã được), không nhúng trong app, không ghi ra
+  log, **không nằm trong sao lưu JSON/CSV**. Xóa khóa bất cứ lúc nào ở
+  mục Cài đặt AI Groq.
+- Chỉ tiêu đề/mô tả/thông số của sản phẩm bạn chọn được gửi tới
+  `api.groq.com` bằng khóa của bạn. Hạn mức miễn phí của Groq có giới
+  hạn lượt/phút và token/ngày — app chạy tuần tự, giãn nhịp và dừng
+  báo rõ khi chạm hạn mức (429).
+- AI giữ nguyên thông số sự thật theo prompt nhưng vẫn có thể sai:
+  **kiểm tra lại tiêu đề/mô tả/thương hiệu/thông số trước khi đăng**,
+  và đăng tay qua Seller Centre chính thức.
+
 Phần tự động của các phần mềm tương tự (tự đẩy, tự tạo Flash Sale,
 copy sản phẩm shop khác, nhắn hàng loạt, tra cứu Facebook từ số điện
 thoại) **không có** trong app này: thay bằng luồng hỗ trợ một chạm —
