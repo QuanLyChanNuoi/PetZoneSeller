@@ -1,0 +1,3 @@
+# Chỉ cần khi build trên Windows/CI. App chạy không cần thư viện ngoài.
+pyinstaller>=6.0
+pillow>=10.0
