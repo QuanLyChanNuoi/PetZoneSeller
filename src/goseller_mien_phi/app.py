@@ -24,10 +24,11 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import groq_ai, image_tools, logic, shop_browser, update_check
+from . import (ai_assist, groq_ai, image_tools, logic, shop_browser,
+               update_check)
 from .db import Database, default_data_dir
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 APP_TITLE = f"GoSeller miễn phí {VERSION} — Quản lý bán hàng đa kênh"
 
 
@@ -210,6 +211,220 @@ def open_url(url):
     if url:
         webbrowser.open(url)
 
+def copy_text(widget, text, label="Đã sao chép"):
+    widget.clipboard_clear()
+    widget.clipboard_append(text or "")
+    widget.update()
+    messagebox.showinfo(label, "Đã sao chép vào bộ nhớ tạm — dán "
+                               "(Ctrl+V) vào Seller Centre.")
+
+
+def groq_key_or_none():
+    store = groq_ai.GroqKeyStore()
+    key = store.load_key()
+    return (store, key) if key else (store, "")
+
+
+def run_groq_async(parent, work, on_done, status_var=None):
+    """Chạy Groq ở luồng nền; lỗi thì báo và giữ kết quả quy tắc."""
+    result_queue = queue.Queue()
+
+    def worker():
+        try:
+            result_queue.put(("done", work()))
+        except groq_ai.GroqError as exc:
+            result_queue.put(("error", str(exc)))
+        except Exception as exc:  # noqa: BLE001
+            result_queue.put(("error", f"Không gọi được AI: {exc}"))
+
+    def poll():
+        try:
+            kind, payload = result_queue.get_nowait()
+        except queue.Empty:
+            if parent.winfo_exists():
+                parent.after(200, poll)
+            return
+        if kind == "done":
+            on_done(payload)
+        else:
+            if status_var is not None:
+                status_var.set("AI chưa dùng được — giữ "
+                               + ai_assist.SOURCE_RULE + ".")
+            messagebox.showwarning(
+                "AI Groq chưa dùng được",
+                payload + "\n\nApp giữ nguyên "
+                + ai_assist.SOURCE_RULE + " để bạn dùng tiếp.")
+    if status_var is not None:
+        status_var.set("Đang nhờ AI Groq…")
+    threading.Thread(target=worker, daemon=True).start()
+    parent.after(200, poll)
+
+
+def show_paste_kit(parent, draft):
+    """Bộ nội dung để dán: từng trường một nút Sao chép, đúng thứ tự sàn."""
+    dialog = tk.Toplevel(parent)
+    dialog.title("Bộ nội dung để dán lên Seller Centre")
+    dialog.transient(parent.winfo_toplevel())
+    ttk.Label(dialog, text="Mở form đăng sản phẩm của shop, dán lần lượt "
+                           "từng mục theo thứ tự dưới đây rồi kiểm tra/"
+                           "bấm đăng. App không tự đăng bài.",
+              wraplength=640).pack(anchor="w", padx=10, pady=8)
+    canvas = tk.Canvas(dialog, width=680, height=520)
+    scroll = ttk.Scrollbar(dialog, orient="vertical",
+                           command=canvas.yview)
+    canvas.configure(yscrollcommand=scroll.set)
+    canvas.pack(side="left", fill="both", expand=True)
+    scroll.pack(side="right", fill="y")
+    body = ttk.Frame(canvas)
+    window_id = canvas.create_window((0, 0), window=body, anchor="nw")
+    body.bind("<Configure>",
+              lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>",
+                lambda e: canvas.itemconfigure(window_id, width=e.width))
+    for label, value in ai_assist.paste_fields(draft):
+        frame = ttk.LabelFrame(body, text=label, padding=6)
+        frame.pack(fill="x", padx=10, pady=4)
+        text = tk.Text(frame, height=min(8, max(2, value.count("\n") + 2)),
+                       wrap="word")
+        text.insert("1.0", value)
+        text.pack(fill="x")
+        ttk.Button(frame, text=f"Sao chép {label}",
+                   command=lambda t=text: copy_text(
+                       dialog, t.get("1.0", "end-1c"))).pack(
+                           anchor="e", pady=4)
+    ttk.Label(body, text="Ảnh: " + "\n".join(
+        "• " + item for item in draft.get("image_checklist") or []),
+        wraplength=640).pack(anchor="w", padx=10, pady=8)
+
+
+def show_listing_dialog(parent, app, product, draft, notes=""):
+    """Xem trước/sửa bài đăng AI/quy tắc, lưu phiên bản, xuất CSV, dán."""
+    db = app.db
+    state = {"draft": draft}
+    dialog = tk.Toplevel(parent)
+    dialog.title(f"AI soạn bài đăng — {product.get('ten', '')}")
+    dialog.transient(parent.winfo_toplevel())
+    dialog.grab_set()
+    source_var = tk.StringVar()
+    ttk.Label(dialog, textvariable=source_var, wraplength=760,
+              font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10,
+                                                  pady=8)
+    title_var = tk.StringVar()
+    category_var = tk.StringVar()
+    price_var = tk.StringVar()
+    for label, var in [("Tiêu đề", title_var),
+                       ("Ngành hàng", category_var),
+                       ("Giá bán gợi ý (đ)", price_var)]:
+        row = ttk.Frame(dialog)
+        row.pack(fill="x", padx=10, pady=3)
+        ttk.Label(row, text=label, width=20).pack(side="left")
+        ttk.Entry(row, textvariable=var).pack(side="left", fill="x",
+                                              expand=True)
+    ttk.Label(dialog, text="Mô tả (sửa trực tiếp được):").pack(
+        anchor="w", padx=10, pady=(8, 2))
+    desc_text = tk.Text(dialog, width=92, height=14, wrap="word")
+    desc_text.pack(fill="both", expand=True, padx=10)
+    info_var = tk.StringVar()
+    ttk.Label(dialog, textvariable=info_var, wraplength=760).pack(
+        anchor="w", padx=10, pady=6)
+
+    def render():
+        current = state["draft"]
+        source_var.set("Nguồn gợi ý: " + current.get("source", "")
+                       + f" · Sàn {current.get('platform', '')} · "
+                       + current.get("price", {}).get("can_cu", ""))
+        title_var.set(current.get("title", ""))
+        category_var.set(current.get("category", ""))
+        price_var.set(str(int(current.get("gia") or 0)))
+        desc_text.delete("1.0", "end")
+        desc_text.insert("1.0", current.get("description", ""))
+        info_var.set(
+            "Từ khóa: " + ", ".join(current.get("keywords") or [])
+            + "\nThuộc tính cần điền: "
+            + ", ".join(current.get("attributes") or [])
+            + ("\n⚠ " + " ".join(current.get("warnings") or [])
+               if current.get("warnings") else ""))
+
+    def edited():
+        current = dict(state["draft"])
+        current["title"] = title_var.get().strip()
+        current["category"] = category_var.get().strip()
+        current["description"] = desc_text.get("1.0", "end-1c").strip()
+        current["gia"] = logic.parse_money(price_var.get())
+        return current
+
+    def refine_groq():
+        store, key = groq_key_or_none()
+        if not key:
+            if messagebox.askyesno(
+                    "Chưa có khóa Groq",
+                    "Chưa nhập khóa Groq — bản hiện tại là "
+                    + ai_assist.SOURCE_RULE
+                    + ".\nMở Cài đặt (tab Sao lưu) để dán khóa?"):
+                dialog.destroy()
+                app.show_tab("Sao lưu")
+            return
+        run_groq_async(
+            dialog,
+            lambda: ai_assist.groq_listing_draft(
+                key, product, notes=notes,
+                platform=state["draft"].get("platform"),
+                model=store.load_model()),
+            lambda result: (state.update(draft=result), render()),
+            status_var=source_var)
+
+    def save_version():
+        current = edited()
+        db.insert("product_versions", {
+            "product_id": product["id"],
+            "ten_phien_ban": "Bài đăng " + current.get("source", ""),
+            "ten": current["title"], "mo_ta": current["description"],
+            "gia": current["gia"],
+            "anh_url": product.get("anh_url", ""),
+            "ghi_chu": "Ngành hàng: " + current["category"]
+                       + " · Từ khóa: "
+                       + ", ".join(current.get("keywords") or [])})
+        messagebox.showinfo("Đã lưu", "Đã lưu bài đăng thành phiên bản "
+                                      "của sản phẩm.")
+
+    def apply_draft():
+        current = edited()
+        db.update("products", product["id"], {
+            "ten": current["title"], "ghi_chu": current["description"],
+            "nganh_hang": current["category"], "gia": current["gia"]})
+        app.refresh_all()
+        messagebox.showinfo("Đã áp dụng", "Đã cập nhật vào sản phẩm "
+                                          "trong kho (bản nháp).")
+
+    def export_csv():
+        current = edited()
+        row = dict(product, ten=current["title"],
+                   ghi_chu=current["description"],
+                   gia=current["gia"], san=current.get("platform"))
+        path = filedialog.asksaveasfilename(
+            title="Xuất CSV đăng hàng loạt", defaultextension=".csv",
+            filetypes=[("CSV", "*.csv")],
+            initialfile="bai-dang-san-pham.csv")
+        if path:
+            Path(path).write_text(
+                "\ufeff" + logic.platform_products_csv(
+                    [row], current.get("platform") or "Shopee"),
+                encoding="utf-8")
+            messagebox.showinfo("Đã xuất", path)
+
+    btns = ttk.Frame(dialog)
+    btns.pack(pady=10)
+    for text, cmd in [
+            ("Nhờ AI Groq soạn lại", refine_groq),
+            ("Lưu thành phiên bản", save_version),
+            ("Áp dụng vào sản phẩm", apply_draft),
+            ("Xuất CSV đăng hàng loạt", export_csv),
+            ("Bộ nội dung để dán…", lambda: show_paste_kit(dialog,
+                                                           edited()))]:
+        ttk.Button(btns, text=text, command=cmd).pack(side="left", padx=4)
+    render()
+    return dialog
+
 
 class ShopsTab(CrudTab):
     table = "shops"
@@ -361,6 +576,8 @@ class ProductsTab(CrudTab):
         ("nganh_hang", "Ngành hàng", "entry", None),
         ("video_url", "Link video", "entry", None),
         ("sizechart", "Sizechart", "entry", None),
+        ("gia_von", "Giá vốn (đ)", "entry", None),
+        ("nguon_anh", "Nguồn ảnh + ngày cấp quyền", "entry", None),
         ("ghi_chu", "Ghi chú / Mô tả", "text", None),
     ]
 
@@ -396,6 +613,7 @@ class ProductsTab(CrudTab):
     def collect(self):
         data = super().collect()
         data["gia"] = logic.parse_money(data["gia"])
+        data["gia_von"] = logic.parse_money(data.get("gia_von"))
         try:
             data["ton_kho"] = int(float(data["ton_kho"] or 0))
         except ValueError:
@@ -426,6 +644,66 @@ class ProductsTab(CrudTab):
                    command=self.product_versions).pack(side="left", padx=6)
         ttk.Button(bar, text="Đồng bộ tồn kho theo SKU…",
                    command=self.inventory_sync).pack(side="left")
+        ttk.Button(bar, text="AI soạn bài đăng…",
+                   command=self.ai_listing).pack(side="left", padx=6)
+        ttk.Button(bar, text="Bộ nội dung để dán…",
+                   command=self.paste_kit).pack(side="left")
+
+    def _selected_product(self):
+        row = self.selected_row()
+        if not row:
+            messagebox.showinfo("Chưa chọn sản phẩm",
+                                "Hãy chọn một sản phẩm trong bảng.")
+        return row
+
+    def ai_listing(self):
+        product = self._selected_product()
+        if not product:
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("AI soạn bài đăng")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(dialog, text="Ghi chú thêm cho bài đăng (thông số, "
+                               "điểm nổi bật thật của sản phẩm):",
+                  wraplength=520).pack(anchor="w", padx=10, pady=8)
+        notes = tk.Text(dialog, width=64, height=5, wrap="word")
+        notes.pack(fill="x", padx=10)
+        row = ttk.Frame(dialog)
+        row.pack(fill="x", padx=10, pady=8)
+        ttk.Label(row, text="Sàn đích:").pack(side="left")
+        platform_var = tk.StringVar(value=product.get("san") or "Shopee")
+        ttk.Combobox(row, textvariable=platform_var,
+                     values=logic.PLATFORMS, state="readonly",
+                     width=16).pack(side="left", padx=6)
+        ttk.Label(row, text="Biên lãi mục tiêu %:").pack(side="left")
+        margin_var = tk.StringVar(value="30")
+        ttk.Entry(row, textvariable=margin_var, width=8).pack(
+            side="left", padx=6)
+
+        def confirm():
+            try:
+                margin = float(margin_var.get() or 30) / 100
+            except ValueError:
+                margin = 0.3
+            note_text = notes.get("1.0", "end-1c").strip()
+            draft = ai_assist.build_listing_draft(
+                product, notes=note_text, platform=platform_var.get(),
+                target_margin=margin)
+            self._last_draft = draft
+            dialog.destroy()
+            show_listing_dialog(self, self.app, product, draft,
+                                notes=note_text)
+        ttk.Button(dialog, text="Soạn bài (quy tắc, AI tinh chỉnh sau)",
+                   command=confirm).pack(pady=10)
+
+    def paste_kit(self):
+        product = self._selected_product()
+        if not product:
+            return
+        draft = getattr(self, "_last_draft", None) or \
+            ai_assist.build_listing_draft(product)
+        show_paste_kit(self, draft)
 
     def _target_shop_dialog(self, title):
         dialog = tk.Toplevel(self)
@@ -822,6 +1100,10 @@ class BumpTab(CrudTab):
                    command=self.mark_done).pack(side="left")
         ttk.Button(buttons, text="Bỏ qua lượt này",
                    command=self.skip).pack(side="left", padx=6)
+        ttk.Button(buttons, text="AI gợi ý lịch đẩy…",
+                   command=self.ai_bump_suggest).pack(side="left")
+        ttk.Button(buttons, text="Mở shop để đẩy…",
+                   command=self.open_shop_to_bump).pack(side="left", padx=6)
 
     def open_centre(self):
         row = self.selected_row()
@@ -854,6 +1136,141 @@ class BumpTab(CrudTab):
             self.db.update(self.table, row["id"], {"trang_thai": "Bỏ qua"})
             self.refresh()
             self.app.refresh_dashboard()
+
+    def _form_shop(self):
+        label = self.vars["shop_label"].get()
+        if " - " in label:
+            return self.db.get("shops", int(label.split(" - ")[0]))
+        return None
+
+    def ai_bump_suggest(self):
+        shop = self._form_shop()
+        products = self.db.list_all("products", "id ASC")
+        allowed = self.app.allowed_shop_ids()
+        if allowed is not None:
+            products = [p for p in products
+                        if p.get("shop_id") in allowed
+                        or p.get("shop_id") is None]
+        result = ai_assist.propose_bump_groups(
+            products, self.db.list_all("orders"),
+            self.db.list_all("bump_schedules"), shop=shop)
+        if not result["groups"]:
+            messagebox.showinfo(
+                "Chưa gợi ý được",
+                "Chưa có sản phẩm còn tồn kho để đẩy. Bổ sung kho sản "
+                "phẩm (tồn kho > 0) rồi thử lại.")
+            return
+        state = {"result": result}
+        dialog = tk.Toplevel(self)
+        dialog.title("AI gợi ý lịch đẩy sản phẩm")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        source_var = tk.StringVar()
+        ttk.Label(dialog, textvariable=source_var, wraplength=760,
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10,
+                                                      pady=8)
+        text = tk.Text(dialog, width=96, height=20, wrap="word")
+        text.pack(fill="both", expand=True, padx=10)
+
+        def render():
+            current = state["result"]
+            source_var.set(
+                "Nguồn gợi ý: " + current.get("source", "")
+                + " · Nhóm tối đa 5 SP, cách nhau ≥4 giờ. App không tự "
+                  "đẩy — bạn mở shop bấm đẩy, xong bấm 'Đã đẩy'.")
+            lines = []
+            if current.get("explanation"):
+                lines += [current["explanation"], ""]
+            for group in current["groups"]:
+                lines.append(
+                    f"{group['ten_nhom']} — "
+                    f"{logic.format_datetime(group['next_at'])}")
+                for item in group["products"]:
+                    lines.append(
+                        f"  • {item['ten']} (điểm {item['score']:.0f}): "
+                        + "; ".join(item["reasons"]))
+                if group.get("reason"):
+                    lines.append("  Lý do nhóm: " + group["reason"])
+                lines.append("")
+            text.delete("1.0", "end")
+            text.insert("1.0", "\n".join(lines))
+
+        def refine():
+            store, key = groq_key_or_none()
+            if not key:
+                if messagebox.askyesno(
+                        "Chưa có khóa Groq",
+                        "Bản hiện tại là " + ai_assist.SOURCE_RULE
+                        + ".\nMở Cài đặt (tab Sao lưu) để dán khóa?"):
+                    dialog.destroy()
+                    self.app.show_tab("Sao lưu")
+                return
+            run_groq_async(
+                dialog,
+                lambda: ai_assist.groq_rerank_bump(
+                    key, state["result"],
+                    shop_name=shop["ten_shop"] if shop else "",
+                    model=store.load_model()),
+                lambda res: (state.update(result=res), render()),
+                status_var=source_var)
+
+        def apply_groups():
+            created = []
+            for group in state["result"]["groups"]:
+                created.append(self.db.create_bump_schedule(
+                    group["ten_nhom"], group["product_ids"], shop=shop,
+                    next_at=group["next_at"],
+                    ghi_chu=group.get("reason", "")))
+            dialog.destroy()
+            self.refresh()
+            self.app.refresh_dashboard()
+            messagebox.showinfo(
+                "Đã áp dụng gợi ý",
+                f"Đã tạo {len(created)} lịch đẩy. Mục Việc cần làm sẽ "
+                "nhắc khi tới giờ; mở shop bấm đẩy rồi bấm 'Đã đẩy'.")
+
+        def open_shop():
+            group = state["result"]["groups"][0]
+            checklist = ai_assist.bump_checklist(group, shop)
+            if shop:
+                self.app.open_shop_window(shop)
+            else:
+                open_url(logic.SELLER_CENTRE_URLS.get("Shopee", ""))
+            copy_text(dialog, checklist, "Checklist đẩy sản phẩm")
+
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+        for label, cmd in [("Nhờ AI Groq xếp lại", refine),
+                           ("Áp dụng gợi ý", apply_groups),
+                           ("Mở shop để đẩy + sao chép checklist",
+                            open_shop)]:
+            ttk.Button(btns, text=label, command=cmd).pack(side="left",
+                                                           padx=4)
+        render()
+
+    def open_shop_to_bump(self):
+        row = self.selected_row()
+        if not row:
+            messagebox.showinfo("Chưa chọn lịch đẩy",
+                                "Hãy chọn một lịch đẩy trong bảng.")
+            return
+        shop = self.db.get("shops", row["shop_id"]) \
+            if row.get("shop_id") else None
+        try:
+            ids = json.loads(row.get("product_ids") or "[]")
+        except json.JSONDecodeError:
+            ids = []
+        group = {"ten_nhom": row.get("ten_nhom", ""),
+                 "next_at": row.get("next_at", ""),
+                 "products": [{"ten": (self.db.get("products", pid)
+                                       or {}).get("ten", f"SP {pid}")}
+                              for pid in ids]}
+        if shop:
+            self.app.open_shop_window(shop)
+        else:
+            self.open_centre()
+        copy_text(self, ai_assist.bump_checklist(group, shop),
+                  "Checklist đẩy sản phẩm")
 
 
 class FlashCampaignTab(ttk.Frame):
@@ -908,6 +1325,16 @@ class FlashCampaignTab(ttk.Frame):
                    command=self.refresh).pack(side="left", padx=6)
         ttk.Button(actions, text="Xóa chiến dịch",
                    command=self.delete_campaign).pack(side="left")
+        ttk.Button(actions, text="AI gợi ý thông số…",
+                   command=self.ai_suggest_flash).pack(side="left", padx=6)
+        ttk.Label(actions, text="Sàn biên lãi %:").pack(side="left")
+        self.margin_floor_var = tk.StringVar(value="5")
+        ttk.Entry(actions, textvariable=self.margin_floor_var,
+                  width=6).pack(side="left", padx=4)
+        ttk.Label(actions, text="Dùng tối đa % tồn kho:").pack(side="left")
+        self.stock_share_var = tk.StringVar(value="50")
+        ttk.Entry(actions, textvariable=self.stock_share_var,
+                  width=6).pack(side="left", padx=4)
         ttk.Button(actions, text="Lưu & Mở Seller Centre để tạo",
                    command=self.save_and_open).pack(side="right")
 
@@ -1387,6 +1814,128 @@ class FlashCampaignTab(ttk.Frame):
         self.refresh()
 
     # ----- lưu & mở Seller Centre -----
+    def ai_suggest_flash(self):
+        campaign = self.current_campaign()
+        if not campaign or not self.items:
+            messagebox.showinfo(
+                "Chưa có sản phẩm",
+                "Hãy chọn chiến dịch và thêm sản phẩm trước.")
+            return
+        items = [i for i in self.items if i["id"] in self.checked] \
+            or list(self.items)
+        products_by_id = {}
+        for item in items:
+            product = self.db.get("products", item.get("product_id")) \
+                if item.get("product_id") else None
+            if product:
+                products_by_id[product["id"]] = product
+        try:
+            margin_floor = 1 + float(self.margin_floor_var.get() or 5) / 100
+        except ValueError:
+            margin_floor = 1.05
+        try:
+            stock_share = float(self.stock_share_var.get() or 50) / 100
+        except ValueError:
+            stock_share = 0.5
+        result = ai_assist.suggest_flash_items(
+            items, products_by_id, self.db.list_all("orders"),
+            margin_floor=margin_floor, stock_share=stock_share)
+        state = {"result": result}
+        dialog = tk.Toplevel(self)
+        dialog.title("AI gợi ý thông số Flash Sale")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        source_var = tk.StringVar()
+        ttk.Label(dialog, textvariable=source_var, wraplength=900,
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10,
+                                                      pady=8)
+        tree = ttk.Treeview(
+            dialog, columns=("ten", "cu", "moi", "ly_do"),
+            show="headings", selectmode="extended", height=12)
+        for key, title, width in [
+                ("ten", "Sản phẩm", 220),
+                ("cu", "Thông số cũ (% / SL / giới hạn)", 220),
+                ("moi", "Gợi ý mới (% / SL / giới hạn / giá sale)", 280),
+                ("ly_do", "Lý do / cảnh báo", 380)]:
+            tree.heading(key, text=title)
+            tree.column(key, width=width)
+        tree.pack(fill="both", expand=True, padx=10)
+
+        def render():
+            current = state["result"]
+            source_var.set(
+                "Nguồn gợi ý: " + current.get("source", "")
+                + f" · Giá sale không dưới giá vốn × "
+                  f"{current.get('margin_floor', 1.05):g}, SL không vượt "
+                  "tồn kho. Chọn dòng rồi Áp dụng đã chọn, hoặc Áp dụng "
+                  "tất cả. Tạo thật trên Seller Centre sau khi lưu.")
+            tree.delete(*tree.get_children())
+            for sugg in current["suggestions"]:
+                old, new = sugg["old"], sugg["new"]
+                tree.insert("", "end", iid=str(sugg["item_id"]), values=(
+                    sugg["ten_san_pham"],
+                    f"{float(old.get('phan_tram_giam') or 0):g}% / "
+                    f"{int(old.get('so_luong') or 0)} / "
+                    f"{int(old.get('gioi_han_dat') or 0)}",
+                    f"{new['phan_tram_giam']:g}% / {new['so_luong']} / "
+                    f"{new['gioi_han_dat']} / "
+                    f"{logic.format_money(new['gia_sale'])}",
+                    "; ".join(sugg["reasons"])
+                    + (" ⚠ " + "; ".join(sugg["warnings"])
+                       if sugg["warnings"] else "")))
+
+        def refine():
+            store, key = groq_key_or_none()
+            if not key:
+                if messagebox.askyesno(
+                        "Chưa có khóa Groq",
+                        "Bản hiện tại là " + ai_assist.SOURCE_RULE
+                        + ".\nMở Cài đặt (tab Sao lưu) để dán khóa?"):
+                    dialog.destroy()
+                    self.app.show_tab("Sao lưu")
+                return
+            run_groq_async(
+                dialog,
+                lambda: ai_assist.groq_adjust_flash(
+                    key, state["result"], model=store.load_model()),
+                lambda res: (state.update(result=res), render()),
+                status_var=source_var)
+
+        def apply_suggestions(selected_only=False):
+            chosen = {int(i) for i in tree.selection()} \
+                if selected_only else None
+            if selected_only and not chosen:
+                messagebox.showinfo("Chưa chọn dòng",
+                                    "Hãy chọn dòng cần áp dụng.")
+                return
+            applied = 0
+            for sugg in state["result"]["suggestions"]:
+                if chosen is not None and sugg["item_id"] not in chosen:
+                    continue
+                new = sugg["new"]
+                self.db.update("flash_campaign_items", sugg["item_id"], {
+                    "phan_tram_giam": new["phan_tram_giam"],
+                    "gia_sale": new["gia_sale"],
+                    "so_luong": new["so_luong"],
+                    "gioi_han_dat": new["gioi_han_dat"]})
+                applied += 1
+            dialog.destroy()
+            self.refresh()
+            messagebox.showinfo(
+                "Đã áp dụng",
+                f"Đã áp dụng gợi ý cho {applied} sản phẩm. Bấm 'Lưu & "
+                "Mở Seller Centre để tạo' khi sẵn sàng.")
+
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+        for label, cmd in [
+                ("Nhờ AI Groq tinh chỉnh", refine),
+                ("Áp dụng đã chọn", lambda: apply_suggestions(True)),
+                ("Áp dụng tất cả", lambda: apply_suggestions(False))]:
+            ttk.Button(btns, text=label, command=cmd).pack(side="left",
+                                                           padx=4)
+        render()
+
     def save_and_open(self):
         campaign = self.current_campaign()
         shop = self.current_shop()
@@ -1863,6 +2412,19 @@ class ImageToolsTab(ttk.Frame):
             side="left", padx=6)
         ttk.Button(left, text="Xử lý hàng loạt (giữ nguyên ảnh gốc)",
                    command=self.process).pack(anchor="w", pady=8)
+        ttk.Label(left, text="Ảnh sản phẩm của mình (tự chụp / NCC, hãng "
+                             "cấp quyền / kho giấy phép):",
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=4)
+        for label, cmd in [
+                ("Tách nền & ghép nền mới…", self.compose_dialog),
+                ("AI gợi ý bộ ảnh + chữ + prompt…", self.ai_image_plan),
+                ("Hướng dẫn chụp nhanh + mẫu xin ảnh NCC…",
+                 self.photo_guide)]:
+            ttk.Button(left, text=label, command=cmd).pack(
+                anchor="w", pady=2)
+        ttk.Label(left, text=ai_assist.IMAGE_SOURCE_WARNING,
+                  wraplength=430, foreground="#b45309").pack(
+                      anchor="w", pady=6)
         ttk.Label(left, text="Xem trước (ảnh đầu tiên đã chọn):").pack(
             anchor="w")
         self.preview_label = ttk.Label(left, text="(chưa chọn ảnh)")
@@ -1980,6 +2542,337 @@ class ImageToolsTab(ttk.Frame):
         if errors:
             message += "\n\nFile lỗi:\n" + "\n".join(errors)
         messagebox.showinfo("Xong", message)
+
+    def _source_controls(self, dialog):
+        row = ttk.Frame(dialog)
+        row.pack(fill="x", padx=10, pady=4)
+        ttk.Label(row, text="Nguồn ảnh:").pack(side="left")
+        source_var = tk.StringVar(value=ai_assist.IMAGE_SOURCES[0])
+        ttk.Combobox(row, textvariable=source_var,
+                     values=ai_assist.IMAGE_SOURCES, state="readonly",
+                     width=28).pack(side="left", padx=6)
+        ttk.Label(row, text="Ngày cấp quyền:").pack(side="left")
+        granted_var = tk.StringVar()
+        ttk.Entry(row, textvariable=granted_var, width=14).pack(
+            side="left", padx=6)
+        confirmed_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            dialog, variable=confirmed_var,
+            text="Tôi xác nhận có quyền dùng các ảnh này (không phải "
+                 "ảnh của shop khác)").pack(anchor="w", padx=10, pady=4)
+        products = self.db.list_all("products", "id ASC")
+        labels = ["(không gắn sản phẩm)"] + [
+            f"{p['id']} - {p['ten']}" for p in products]
+        row = ttk.Frame(dialog)
+        row.pack(fill="x", padx=10, pady=4)
+        ttk.Label(row, text="Gắn nguồn vào sản phẩm:").pack(side="left")
+        product_var = tk.StringVar(value=labels[0])
+        ttk.Combobox(row, textvariable=product_var, values=labels,
+                     width=42).pack(side="left", padx=6)
+        return source_var, granted_var, confirmed_var, product_var
+
+    def _save_image_source(self, source_var, granted_var, product_var):
+        label = product_var.get()
+        if " - " in label:
+            product_id = int(label.split(" - ")[0])
+            self.db.update("products", product_id, {
+                "nguon_anh": ai_assist.image_source_record(
+                    source_var.get(), granted_var.get().strip()),
+                "trang_thai_quyen_anh": source_var.get()})
+
+    def compose_dialog(self):
+        if not self.image_paths:
+            messagebox.showinfo(
+                "Chưa chọn ảnh",
+                "Hãy chọn ảnh sản phẩm của mình ở danh sách bên trái "
+                "trước (tự chụp/NCC cấp quyền).")
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("Tách nền & ghép nền mới — ảnh sản phẩm của mình")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(dialog, text=image_tools.BG_REMOVAL_LIMIT_NOTE,
+                  wraplength=820, foreground="#b45309").pack(
+                      anchor="w", padx=10, pady=8)
+        source_var, granted_var, confirmed_var, product_var = \
+            self._source_controls(dialog)
+        controls = ttk.Frame(dialog)
+        controls.pack(fill="x", padx=10, pady=4)
+        bg_kind_var = tk.StringVar(value="Trắng")
+        bg_color_var = tk.StringVar(value="#fff7ed")
+        bg_color2_var = tk.StringVar(value="#ffffff")
+        watermark_var = tk.StringVar()
+        bg_image_path = {"path": None}
+        ttk.Label(controls, text="Nền mới:").grid(row=0, column=0,
+                                                  sticky="w", pady=3)
+        ttk.Combobox(controls, textvariable=bg_kind_var,
+                     values=image_tools.BACKGROUND_KINDS,
+                     state="readonly", width=20).grid(row=0, column=1,
+                                                      padx=6)
+        ttk.Label(controls, text="Màu nền/thương hiệu:").grid(
+            row=0, column=2, sticky="w")
+        ttk.Entry(controls, textvariable=bg_color_var, width=12).grid(
+            row=0, column=3, padx=6)
+        ttk.Label(controls, text="Màu gradient 2:").grid(row=1, column=2,
+                                                         sticky="w")
+        ttk.Entry(controls, textvariable=bg_color2_var, width=12).grid(
+            row=1, column=3, padx=6)
+
+        def pick_bg_image():
+            path = filedialog.askopenfilename(
+                title="Chọn ảnh nền của mình",
+                filetypes=[("Ảnh", "*.jpg *.jpeg *.png *.webp *.bmp")])
+            if path:
+                bg_image_path["path"] = path
+                bg_kind_var.set("Ảnh nền tự chọn")
+                messagebox.showinfo("Đã chọn nền", Path(path).name)
+        ttk.Button(controls, text="Chọn ảnh nền của mình…",
+                   command=pick_bg_image).grid(row=1, column=1, padx=6)
+        ttk.Label(controls, text="Dấu tên shop:").grid(row=2, column=0,
+                                                       sticky="w", pady=3)
+        ttk.Entry(controls, textvariable=watermark_var, width=24).grid(
+            row=2, column=1, padx=6)
+        ttk.Label(controls, text="Chữ nhãn (dùng ô nhãn bên trái):").grid(
+            row=2, column=2, sticky="w")
+        tolerance_var = tk.IntVar(value=32)
+        scale_var = tk.IntVar(value=85)
+        shadow_var = tk.BooleanVar(value=True)
+        for row_idx, (label, var, low, high) in enumerate([
+                ("Dung sai tách nền", tolerance_var, 0, 120),
+                ("Tỉ lệ sản phẩm %", scale_var, 40, 100)], start=3):
+            ttk.Label(controls, text=label).grid(row=row_idx, column=0,
+                                                 sticky="w", pady=3)
+            ttk.Scale(controls, from_=low, to=high, variable=var,
+                      orient="horizontal", length=220).grid(
+                          row=row_idx, column=1, padx=6)
+            ttk.Label(controls, textvariable=var).grid(row=row_idx,
+                                                       column=2)
+        ttk.Checkbutton(controls, variable=shadow_var,
+                        text="Bóng đổ mềm dưới sản phẩm").grid(
+                            row=5, column=0, columnspan=2, sticky="w")
+        platform_vars = {}
+        plat_row = ttk.Frame(dialog)
+        plat_row.pack(fill="x", padx=10, pady=4)
+        ttk.Label(plat_row, text="Xuất vuông 1:1 cho:").pack(side="left")
+        for platform in image_tools.PLATFORM_IMAGE_SIZES:
+            var = tk.BooleanVar(value=platform in ("Shopee", "TikTok Shop"))
+            platform_vars[platform] = var
+            ttk.Checkbutton(plat_row, variable=var, text=platform).pack(
+                side="left", padx=4)
+        fmt_var = tk.StringVar(value="jpg")
+        ttk.Combobox(plat_row, textvariable=fmt_var, values=["jpg", "png"],
+                     state="readonly", width=8).pack(side="left", padx=8)
+        previews = ttk.Frame(dialog)
+        previews.pack(fill="both", expand=True, padx=10, pady=6)
+        before_label = ttk.Label(previews, text="Trước")
+        before_label.pack(side="left", padx=8)
+        after_label = ttk.Label(previews, text="Sau (bấm Xem trước)")
+        after_label.pack(side="left", padx=8)
+        photos = {}
+
+        def style_kwargs():
+            style = self._style()
+            return {
+                "bg_kind": bg_kind_var.get(),
+                "bg_color": image_tools.parse_color(bg_color_var.get(),
+                                                    (255, 255, 255)),
+                "bg_color2": image_tools.parse_color(bg_color2_var.get(),
+                                                     (255, 255, 255)),
+                "tolerance": int(tolerance_var.get()),
+                "feather": 2,
+                "product_scale": int(scale_var.get()) / 100,
+                "shadow": shadow_var.get(),
+                "frame_color": style["frame_color"],
+                "frame_thickness": style["frame_thickness"],
+                "label_text": style["label_text"],
+                "label_position": style["label_position"],
+                "label_bg": style["label_bg"],
+                "label_fg": style["label_fg"],
+                "watermark_text": watermark_var.get().strip(),
+            }
+
+        def preview():
+            try:
+                from PIL import Image, ImageTk
+
+                with Image.open(self.image_paths[0]) as image:
+                    before = image.convert("RGB").copy()
+                    bg_image = None
+                    if bg_image_path["path"]:
+                        with Image.open(bg_image_path["path"]) as opened:
+                            bg_image = opened.convert("RGB").copy()
+                    after = image_tools.compose_product_image(
+                        image, size=(640, 640), bg_image=bg_image,
+                        **style_kwargs())
+                before.thumbnail((300, 300))
+                after.thumbnail((300, 300))
+                photos["before"] = ImageTk.PhotoImage(before)
+                photos["after"] = ImageTk.PhotoImage(after)
+                before_label.configure(image=photos["before"], text="")
+                after_label.configure(image=photos["after"], text="")
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror("Không xem trước được", str(exc))
+
+        def export():
+            warnings = ai_assist.validate_image_source(
+                source_var.get(), confirmed_var.get())
+            if warnings:
+                messagebox.showwarning("Nguồn ảnh", "\n".join(warnings))
+                return
+            platforms = [p for p, v in platform_vars.items() if v.get()]
+            if not platforms:
+                messagebox.showinfo("Chưa chọn sàn",
+                                    "Hãy chọn ít nhất một kích thước.")
+                return
+            out_dir = self.vars["out_dir"].get().strip() or str(
+                Path(self.image_paths[0]).parent / "anh-ghep-nen")
+            outputs, errors = image_tools.export_product_images(
+                self.image_paths, out_dir, platforms=platforms,
+                compose=True, fmt=fmt_var.get(),
+                bg_image_path=bg_image_path["path"], **style_kwargs())
+            self._save_image_source(source_var, granted_var, product_var)
+            message = (f"Đã xuất {len(outputs)} ảnh ghép nền tại:\n"
+                       f"{out_dir}\nNguồn ảnh đã ghi kèm sản phẩm "
+                       "(nếu đã chọn).")
+            if errors:
+                message += "\n\nFile lỗi:\n" + "\n".join(errors)
+            messagebox.showinfo("Đã xuất ảnh", message)
+
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+        ttk.Button(btns, text="Xem trước trước/sau",
+                   command=preview).pack(side="left", padx=4)
+        ttk.Button(btns, text="Xuất hàng loạt cùng một nền",
+                   command=export).pack(side="left", padx=4)
+        preview()
+
+    def ai_image_plan(self):
+        products = self.db.list_all("products", "id ASC")
+        dialog = tk.Toplevel(self)
+        dialog.title("AI gợi ý bộ ảnh sản phẩm của mình")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(dialog, text="Groq chỉ gợi ý bằng chữ (bố cục, màu "
+                               "nền, chữ trên ảnh, prompt minh họa) — "
+                               "không xử lý ảnh. Ảnh dùng thật phải là "
+                               "ảnh của mình/NCC cấp quyền.",
+                  wraplength=720).pack(anchor="w", padx=10, pady=8)
+        labels = [f"{p['id']} - {p['ten']}" for p in products] or \
+            ["(chưa có sản phẩm)"]
+        product_var = tk.StringVar(value=labels[0])
+        ttk.Combobox(dialog, textvariable=product_var, values=labels,
+                     width=56).pack(fill="x", padx=10, pady=4)
+        source_var = tk.StringVar()
+        ttk.Label(dialog, textvariable=source_var, wraplength=720,
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10)
+        text = tk.Text(dialog, width=92, height=20, wrap="word")
+        text.pack(fill="both", expand=True, padx=10, pady=6)
+        state = {}
+
+        def current_product():
+            label = product_var.get()
+            if " - " in label:
+                return self.db.get("products",
+                                   int(label.split(" - ")[0])) or {}
+            return {"ten": label}
+
+        def render_rule():
+            product = current_product()
+            plan = ai_assist.suggest_image_plan(
+                product, len(self.image_paths))
+            background = ai_assist.suggest_background(product)
+            prompt = ai_assist.image_generation_prompt(product)
+            state["prompt"] = prompt["prompt"]
+            source_var.set("Nguồn gợi ý: " + ai_assist.SOURCE_RULE)
+            lines = [f"Nền gợi ý: {background['color']} — "
+                     f"{background['style']}", ""]
+            for shot in plan:
+                lines.append(f"• {shot['vai_tro']} ({shot['trang_thai']}): "
+                             f"{shot['mo_ta']} · Chữ trên ảnh: "
+                             f"{shot['chu_tren_anh']}")
+            lines += ["", "Prompt tạo ảnh minh họa (dùng công cụ bên "
+                          "ngoài nếu muốn):", prompt["prompt"], "",
+                      "⚠ " + prompt["warning"]]
+            text.delete("1.0", "end")
+            text.insert("1.0", "\n".join(lines))
+
+        def refine():
+            store, key = groq_key_or_none()
+            if not key:
+                if messagebox.askyesno(
+                        "Chưa có khóa Groq",
+                        "Bản hiện tại là " + ai_assist.SOURCE_RULE
+                        + ".\nMở Cài đặt (tab Sao lưu) để dán khóa?"):
+                    dialog.destroy()
+                    self.app.show_tab("Sao lưu")
+                return
+            product = current_product()
+
+            def done(result):
+                state["prompt"] = result["prompt"]
+                source_var.set("Nguồn gợi ý: " + ai_assist.SOURCE_AI)
+                lines = [f"Nền gợi ý: {result['background']['color']} — "
+                         f"{result['background']['style']}", ""]
+                for shot in result["shots"]:
+                    lines.append(f"• {shot['vai_tro']}: {shot['mo_ta']} "
+                                 f"· Chữ trên ảnh: "
+                                 f"{shot['chu_tren_anh']}")
+                lines += ["", "Prompt tạo ảnh minh họa:",
+                          result["prompt"], "", "⚠ " + result["warning"]]
+                text.delete("1.0", "end")
+                text.insert("1.0", "\n".join(lines))
+            run_groq_async(
+                dialog,
+                lambda: ai_assist.groq_image_plan(
+                    key, product, model=store.load_model()),
+                done, status_var=source_var)
+
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+        ttk.Button(btns, text="Gợi ý theo quy tắc",
+                   command=render_rule).pack(side="left", padx=4)
+        ttk.Button(btns, text="Nhờ AI Groq gợi ý",
+                   command=refine).pack(side="left", padx=4)
+        ttk.Button(btns, text="Sao chép prompt minh họa",
+                   command=lambda: copy_text(
+                       dialog, state.get("prompt", ""))).pack(
+                           side="left", padx=4)
+        render_rule()
+
+    def photo_guide(self):
+        dialog = tk.Toplevel(self)
+        dialog.title("Chụp nhanh sản phẩm + xin ảnh nhà cung cấp")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        guide = tk.Text(dialog, width=92, height=18, wrap="word")
+        guide.insert("1.0", ai_assist.PHOTO_GUIDE)
+        guide.pack(fill="both", expand=True, padx=10, pady=8)
+        row = ttk.Frame(dialog)
+        row.pack(fill="x", padx=10, pady=4)
+        ttk.Label(row, text="Tên shop:").pack(side="left")
+        shop_var = tk.StringVar()
+        ttk.Entry(row, textvariable=shop_var, width=24).pack(
+            side="left", padx=6)
+        ttk.Label(row, text="Sản phẩm:").pack(side="left")
+        product_var = tk.StringVar()
+        ttk.Entry(row, textvariable=product_var, width=30).pack(
+            side="left", padx=6)
+        template = tk.Text(dialog, width=92, height=9, wrap="word")
+        template.pack(fill="x", padx=10, pady=6)
+
+        def render_template():
+            template.delete("1.0", "end")
+            template.insert("1.0", ai_assist.supplier_image_request(
+                shop_var.get().strip(), product_var.get().strip()))
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+        ttk.Button(btns, text="Điền mẫu tin xin ảnh NCC",
+                   command=render_template).pack(side="left", padx=4)
+        ttk.Button(btns, text="Sao chép mẫu tin",
+                   command=lambda: copy_text(
+                       dialog, template.get("1.0", "end-1c"))).pack(
+                           side="left", padx=4)
+        render_template()
 
     def make_chart(self):
         rows = image_tools.parse_size_rows(
@@ -2167,47 +3060,89 @@ class PrintFilesTab(ttk.Frame):
 
 
 class TasksTab(ttk.Frame):
-    """Trung tâm việc cần làm gom từ dữ liệu đã ghi (không quét sàn)."""
+    """Trung tâm việc cần làm + AI tóm tắt & ưu tiên (không quét sàn)."""
 
     def __init__(self, master, app):
         super().__init__(master, padding=8)
         self.app = app
         self.db = app.db
         self.tasks = []
+        self.ranked = {"source": ai_assist.SOURCE_RULE, "summary": "",
+                       "tasks": []}
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 8))
         ttk.Button(bar, text="Làm mới", command=self.refresh).pack(
             side="left")
-        ttk.Button(bar, text="Mở shop của việc đã chọn",
-                   command=self.open_task_shop).pack(side="left", padx=6)
-        ttk.Label(bar, text="Việc tới hạn đẩy/Flash Sale/khuyến mãi, đơn "
-                            "chờ xử lý, tồn kho thấp — bấm là mở đúng "
-                            "shop để bạn xác nhận.").pack(side="left")
+        ttk.Button(bar, text="AI tóm tắt & ưu tiên",
+                   command=self.ai_prioritize).pack(side="left", padx=6)
+        ttk.Button(bar, text="Mở việc đã chọn (tab + shop)",
+                   command=self.open_task_shop).pack(side="left")
+        ttk.Label(bar, text="Việc tới hạn đẩy/Flash Sale, đơn chờ, tồn "
+                            "kho thấp — bấm đúp là nhảy tới tab/shop để "
+                            "bạn xác nhận.").pack(side="left", padx=8)
+        self.summary_var = tk.StringVar()
+        ttk.Label(self, textvariable=self.summary_var, wraplength=1100,
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w",
+                                                      pady=(0, 6))
         self.tree = ttk.Treeview(
-            self, columns=("loai", "shop", "noi_dung"),
+            self, columns=("loai", "shop", "noi_dung", "hanh_dong"),
             show="headings", selectmode="browse")
-        for key, title, width in [("loai", "Loại việc", 160),
-                                  ("shop", "Sàn / Shop", 220),
-                                  ("noi_dung", "Nội dung", 560)]:
+        for key, title, width in [("loai", "Loại việc", 150),
+                                  ("shop", "Sàn / Shop", 200),
+                                  ("noi_dung", "Nội dung", 420),
+                                  ("hanh_dong", "Hành động gợi ý", 360)]:
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width)
         self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<Double-1>", lambda _e: self.open_task_shop())
         self.refresh()
 
     def refresh(self):
-        self.tasks = self.db.task_list()
+        tasks = self.db.task_list()
         allowed = self.app.allowed_shop_ids()
         if allowed is not None:
-            self.tasks = [t for t in self.tasks
-                          if t.get("shop_id") in allowed
-                          or t.get("shop_id") is None]
+            tasks = [t for t in tasks if t.get("shop_id") in allowed
+                     or t.get("shop_id") is None]
+        self.ranked = ai_assist.rank_tasks(tasks)
+        self._render()
+
+    def _render(self):
+        self.tasks = self.ranked.get("tasks") or []
+        self.summary_var.set(
+            f"[{self.ranked.get('source', '')}] "
+            + self.ranked.get("summary", ""))
         self.tree.delete(*self.tree.get_children())
         for idx, task in enumerate(self.tasks):
             self.tree.insert(
                 "", "end", iid=str(idx),
                 values=(task["loai"],
-                        f"{task.get('san', '')} / {task.get('ten_shop', '')}",
-                        task["noi_dung"]))
+                        f"{task.get('san', '')} / "
+                        f"{task.get('ten_shop', '')}",
+                        task["noi_dung"], task.get("action", "")))
+
+    def ai_prioritize(self):
+        if not self.tasks:
+            messagebox.showinfo("Chưa có việc",
+                                "Chưa có việc nào để ưu tiên.")
+            return
+        store, key = groq_key_or_none()
+        if not key:
+            if messagebox.askyesno(
+                    "Chưa có khóa Groq",
+                    "Danh sách hiện tại là " + ai_assist.SOURCE_RULE
+                    + ".\nMở Cài đặt (tab Sao lưu) để dán khóa?"):
+                self.app.show_tab("Sao lưu")
+            return
+        raw_tasks = [{k: v for k, v in t.items()
+                      if k not in ("score", "tab", "action", "index")}
+                     for t in self.tasks]
+        run_groq_async(
+            self,
+            lambda: ai_assist.groq_prioritize_tasks(
+                key, raw_tasks, model=store.load_model()),
+            lambda result: (setattr(self, "ranked", result),
+                            self._render()),
+            status_var=self.summary_var)
 
     def open_task_shop(self):
         sel = self.tree.selection()
@@ -2216,16 +3151,12 @@ class TasksTab(ttk.Frame):
                                 "Hãy chọn một việc trong danh sách.")
             return
         task = self.tasks[int(sel[0])]
+        if task.get("tab"):
+            self.app.show_tab(task["tab"])
         shop = self.db.get("shops", task["shop_id"]) \
             if task.get("shop_id") else None
         if shop:
             self.app.open_shop_window(shop)
-        else:
-            messagebox.showinfo(
-                "Chưa gắn shop",
-                "Việc này chưa gắn shop cụ thể — vào tab tương ứng "
-                "(Đẩy sản phẩm/Flash Sale/Đơn hàng) để xử lý.")
-
 
 class PromotionsTab(CrudTab):
     table = "promotions"
@@ -2761,6 +3692,12 @@ class CopyProductsTab(ttk.Frame):
                    command=self.ai_rewrite).pack(side="left")
         ttk.Button(ai_bar, text="Kiểm tra trùng lặp",
                    command=self.check_duplicates).pack(side="left", padx=6)
+        ttk.Button(ai_bar, text="AI soạn bài đăng…",
+                   command=self.ai_listing).pack(side="left")
+        ttk.Button(ai_bar, text="Bộ nội dung để dán…",
+                   command=self.paste_kit).pack(side="left", padx=6)
+        ttk.Button(ai_bar, text="Tìm nguồn sản phẩm trên web…",
+                   command=self.web_source_search).pack(side="left")
         ttk.Label(ai_bar, text="AI tạo nội dung khác biệt, đúng quy định "
                                "sàn cho sản phẩm của bạn — kiểm tra lại "
                                "trước khi đăng.").pack(side="left")
@@ -2947,21 +3884,113 @@ class CopyProductsTab(ttk.Frame):
 
     # ----- 3 thẻ -----
     def copy_by_link(self):
+        """Nhập sản phẩm từ link + nội dung tự dán — không cào trang."""
         dialog = tk.Toplevel(self)
-        dialog.title("Sao chép qua link")
+        dialog.title("Nhập sản phẩm từ link (không cào nội dung/ảnh)")
         dialog.transient(self.winfo_toplevel())
         dialog.grab_set()
-        ttk.Label(dialog, text="Dán link sản phẩm của bạn (mỗi dòng một "
-                               "link — Shopee/TikTok/Lazada/Tiki). App "
-                               "nhận diện sàn + mã từ URL và tạo bản nháp; "
-                               "không cào ảnh/mô tả của shop khác.",
-                  wraplength=520).pack(anchor="w", padx=10, pady=8)
-        text = tk.Text(dialog, width=72, height=8, wrap="word")
-        text.pack(fill="both", expand=True, padx=10)
+        ttk.Label(
+            dialog,
+            text="App không tự lấy nội dung/ảnh từ link. Dán link để "
+                 "app nhận diện sàn + mã, rồi dán nội dung của mình/"
+                 "nhà cung cấp (tiếng Trung/Anh cũng được) — AI/quy tắc "
+                 "sẽ cấu trúc + viết lại khác biệt. Ảnh: chọn file ảnh "
+                 "của mình trên máy.",
+            wraplength=680).pack(anchor="w", padx=10, pady=8)
+        ttk.Label(dialog, text="Link sản phẩm:").pack(anchor="w", padx=10)
+        link_var = tk.StringVar()
+        ttk.Entry(dialog, textvariable=link_var, width=88).pack(
+            fill="x", padx=10, pady=4)
+        ttk.Label(dialog, text="Nội dung tự dán (thông số/mô tả của "
+                               "mình hoặc nhà cung cấp):").pack(
+                                   anchor="w", padx=10)
+        text = tk.Text(dialog, width=88, height=10, wrap="word")
+        text.pack(fill="both", expand=True, padx=10, pady=4)
+        image_paths = []
+        img_row = ttk.Frame(dialog)
+        img_row.pack(fill="x", padx=10, pady=4)
+        img_label = ttk.Label(img_row, text="Ảnh của mình: chưa chọn")
+        img_label.pack(side="left")
 
-        def confirm(open_first=False):
+        def pick_images():
+            paths = filedialog.askopenfilenames(
+                title="Chọn ảnh sản phẩm của mình",
+                filetypes=[("Ảnh", "*.jpg *.jpeg *.png *.webp *.bmp")])
+            image_paths.clear()
+            image_paths.extend(paths)
+            img_label.configure(
+                text=f"Ảnh của mình: {len(image_paths)} file")
+        ttk.Button(img_row, text="Chọn ảnh của mình…",
+                   command=pick_images).pack(side="left", padx=8)
+        source_row = ttk.Frame(dialog)
+        source_row.pack(fill="x", padx=10, pady=4)
+        ttk.Label(source_row, text="Nguồn ảnh:").pack(side="left")
+        source_var = tk.StringVar(value=ai_assist.IMAGE_SOURCES[0])
+        ttk.Combobox(source_row, textvariable=source_var,
+                     values=ai_assist.IMAGE_SOURCES, state="readonly",
+                     width=28).pack(side="left", padx=6)
+        ttk.Label(source_row, text="Ngày cấp quyền:").pack(side="left")
+        granted_var = tk.StringVar()
+        ttk.Entry(source_row, textvariable=granted_var, width=14).pack(
+            side="left", padx=6)
+        confirmed_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            dialog, variable=confirmed_var,
+            text="Tôi xác nhận có quyền dùng nội dung/ảnh này "
+                 "(của mình/nhà cung cấp/hãng cấp/kho giấy phép)").pack(
+                     anchor="w", padx=10, pady=4)
+        ttk.Label(dialog, text=ai_assist.IMAGE_SOURCE_WARNING,
+                  wraplength=680, foreground="#b45309").pack(
+                      anchor="w", padx=10, pady=4)
+
+        def structure(use_groq=False):
+            link = link_var.get().strip()
+            pasted = text.get("1.0", "end-1c").strip()
+            if not link and not pasted:
+                messagebox.showinfo(
+                    "Chưa có dữ liệu",
+                    "Hãy dán link và/hoặc nội dung sản phẩm.")
+                return
+            info = logic.parse_product_link(link) if link else {}
+            base = ai_assist.structure_product_text(
+                info, pasted, image_paths)
+            if not use_groq:
+                self._preview_structured(dialog, base, source_var.get(),
+                                         granted_var.get().strip(),
+                                         confirmed_var.get())
+                return
+            store, key = groq_key_or_none()
+            if not key:
+                if messagebox.askyesno(
+                        "Chưa có khóa Groq",
+                        "Bản quy tắc đã sẵn sàng. Mở Cài đặt (tab Sao "
+                        "lưu) để dán khóa Groq?"):
+                    dialog.destroy()
+                    self.app.show_tab("Sao lưu")
+                else:
+                    self._preview_structured(
+                        dialog, base, source_var.get(),
+                        granted_var.get().strip(), confirmed_var.get())
+                return
+            status = tk.StringVar(value="Đang nhờ AI Groq cấu trúc…")
+            ttk.Label(dialog, textvariable=status).pack(anchor="w",
+                                                        padx=10)
+            run_groq_async(
+                dialog,
+                lambda: ai_assist.groq_structure_product(
+                    key, info, pasted, image_paths,
+                    model=store.load_model()),
+                lambda result: self._preview_structured(
+                    dialog, result, source_var.get(),
+                    granted_var.get().strip(), confirmed_var.get()),
+                status_var=status)
+
+        def quick_links():
             links = [line.strip() for line in
-                     text.get("1.0", "end-1c").splitlines() if line.strip()]
+                     text.get("1.0", "end-1c").splitlines()
+                     if line.strip().startswith("http")]
+            if link_var.get().strip():
+                links.insert(0, link_var.get().strip())
             if not links:
                 messagebox.showinfo("Chưa dán link",
                                     "Hãy dán ít nhất một link.")
@@ -2971,23 +4000,246 @@ class CopyProductsTab(ttk.Frame):
             self.checked = {c["id"] for c in created}
             self.refresh()
             self.app.refresh_dashboard()
-            summary = "\n".join(
-                f"• {c['san']} — mã shop {c['shop_code'] or '—'}, "
-                f"mã SP {c['item_code'] or '—'}"
-                for c in created)
             messagebox.showinfo(
                 "Đã tạo bản nháp",
-                f"Đã tạo {len(created)} bản nháp trong kho:\n{summary}\n\n"
-                "Bấm đúp từng dòng để bổ sung giá/kho/mô tả, hoặc nhập "
-                "file xuất của sàn ở tab Kho sản phẩm.")
-            if open_first and created:
-                open_url(created[0]["link"])
+                f"Đã tạo {len(created)} bản nháp từ link. Bổ sung "
+                "giá/kho/mô tả/ảnh của mình trước khi đăng.")
+
         btns = ttk.Frame(dialog)
         btns.pack(pady=10)
-        ttk.Button(btns, text="Tạo bản nháp từ link",
-                   command=lambda: confirm(False)).pack(side="left", padx=6)
-        ttk.Button(btns, text="Tạo + mở link đầu để đối chiếu",
-                   command=lambda: confirm(True)).pack(side="left")
+        for label, cmd in [
+                ("Cấu trúc hóa (quy tắc)", lambda: structure(False)),
+                ("AI Groq cấu trúc + dịch + viết lại",
+                 lambda: structure(True)),
+                ("Tạo nhanh bản nháp từ link", quick_links)]:
+            ttk.Button(btns, text=label, command=cmd).pack(side="left",
+                                                           padx=4)
+
+    def _preview_structured(self, parent, result, image_source,
+                            granted_date, confirmed):
+        dialog = tk.Toplevel(parent)
+        dialog.title("Xem trước sản phẩm đã cấu trúc hóa")
+        dialog.transient(parent.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(dialog, text="Nguồn gợi ý: " + result.get("source", ""),
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10,
+                                                      pady=8)
+        fields = {}
+        for label, key in [("Tên sản phẩm", "ten"),
+                           ("Ngành hàng", "nganh_hang"),
+                           ("Giá bán (đ)", "gia"),
+                           ("Tồn kho", "ton_kho")]:
+            row = ttk.Frame(dialog)
+            row.pack(fill="x", padx=10, pady=3)
+            ttk.Label(row, text=label, width=18).pack(side="left")
+            var = tk.StringVar(value=str(result.get(key) or ""))
+            fields[key] = var
+            ttk.Entry(row, textvariable=var).pack(side="left", fill="x",
+                                                  expand=True)
+        ttk.Label(dialog, text="Mô tả viết lại (sửa trực tiếp được):").pack(
+            anchor="w", padx=10, pady=(8, 2))
+        desc = tk.Text(dialog, width=92, height=12, wrap="word")
+        desc.insert("1.0", result.get("mo_ta", ""))
+        desc.pack(fill="both", expand=True, padx=10)
+        notes = []
+        if result.get("thuoc_tinh"):
+            notes.append("Thuộc tính: " + "; ".join(
+                f"{k}: {v}" for k, v in result["thuoc_tinh"].items()))
+        if result.get("missing"):
+            notes.append("Còn thiếu: " + ", ".join(result["missing"]))
+        notes += ["⚠ " + w for w in result.get("warnings") or []]
+        notes.append("Kế hoạch ảnh: " + " · ".join(
+            f"{p['vai_tro']} ({p['trang_thai']})"
+            for p in result.get("image_plan") or []))
+        ttk.Label(dialog, text="\n".join(notes), wraplength=760).pack(
+            anchor="w", padx=10, pady=6)
+
+        def save_draft():
+            warnings = ai_assist.validate_image_source(
+                image_source, confirmed) \
+                if result.get("image_paths") else []
+            if warnings:
+                messagebox.showwarning("Nguồn ảnh",
+                                       "\n".join(warnings))
+                return
+            product_id = self.db.insert("products", {
+                "ten": fields["ten"].get().strip()
+                       or "Sản phẩm cần bổ sung tên",
+                "sku": result.get("sku", ""),
+                "gia": logic.parse_money(fields["gia"].get()),
+                "ton_kho": int(float(fields["ton_kho"].get() or 0))
+                if fields["ton_kho"].get().strip() else 0,
+                "san": result.get("san") or "Shopee",
+                "link": result.get("link", ""),
+                "anh_url": (result["image_paths"][0]
+                            if result.get("image_paths") else ""),
+                "trang_thai": "Bản nháp",
+                "nganh_hang": fields["nganh_hang"].get().strip(),
+                "nguon_anh": ai_assist.image_source_record(
+                    image_source, granted_date),
+                "ghi_chu": desc.get("1.0", "end-1c").strip()})
+            dialog.destroy()
+            parent.destroy()
+            self.checked = {product_id}
+            self.refresh()
+            self.app.refresh_dashboard()
+            messagebox.showinfo(
+                "Đã lưu bản nháp",
+                "Đã lưu sản phẩm vào kho. Kiểm tra giá/kho/ảnh của "
+                "mình rồi dùng 'AI soạn bài đăng' + 'Bộ nội dung để "
+                "dán' để đăng tay.")
+        ttk.Button(dialog, text="Lưu thành bản nháp trong kho",
+                   command=save_draft).pack(pady=10)
+
+    def ai_listing(self):
+        products = self._checked_products()
+        if not products:
+            messagebox.showinfo("Chưa chọn sản phẩm",
+                                "Hãy tích chọn một sản phẩm.")
+            return
+        product = products[0]
+        draft = ai_assist.build_listing_draft(product)
+        self._last_draft = draft
+        show_listing_dialog(self, self.app, product, draft)
+
+    def paste_kit(self):
+        products = self._checked_products()
+        if not products:
+            messagebox.showinfo("Chưa chọn sản phẩm",
+                                "Hãy tích chọn một sản phẩm.")
+            return
+        draft = getattr(self, "_last_draft", None) or \
+            ai_assist.build_listing_draft(products[0])
+        show_paste_kit(self, draft)
+
+    def web_source_search(self):
+        """Tìm nguồn hãng/NPP/catalogue trên web — không cào/tải ảnh."""
+        products = self._checked_products()
+        product = products[0] if products else {}
+        dialog = tk.Toplevel(self)
+        dialog.title("Tìm nguồn sản phẩm trên web")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(dialog, text=ai_assist.WEB_SOURCE_NOTE,
+                  wraplength=680, foreground="#b45309").pack(
+                      anchor="w", padx=10, pady=8)
+        vars_ = {}
+        for label, key, value in [
+                ("Tên sản phẩm", "name", product.get("ten", "")),
+                ("Thương hiệu", "brand", ""),
+                ("SKU / mã model", "sku", product.get("sku", ""))]:
+            row = ttk.Frame(dialog)
+            row.pack(fill="x", padx=10, pady=3)
+            ttk.Label(row, text=label, width=18).pack(side="left")
+            var = tk.StringVar(value=value)
+            vars_[key] = var
+            ttk.Entry(row, textvariable=var).pack(side="left", fill="x",
+                                                  expand=True)
+        results = ttk.Frame(dialog)
+        results.pack(fill="x", padx=10, pady=8)
+
+        def search():
+            for child in results.winfo_children():
+                child.destroy()
+            queries = ai_assist.build_web_search_queries(
+                vars_["name"].get(), vars_["brand"].get(),
+                vars_["sku"].get())
+            if not queries:
+                messagebox.showinfo("Chưa nhập từ khóa",
+                                    "Hãy nhập tên/thương hiệu/SKU.")
+                return
+            ttk.Label(results, text="Bấm để mở tìm kiếm bằng trình "
+                                    "duyệt (tự xem, tự xin quyền):").pack(
+                                        anchor="w")
+            for query in queries:
+                ttk.Button(
+                    results, text=f"{query['label']}: {query['query']}",
+                    command=lambda u=query["url"]: open_url(u)).pack(
+                        anchor="w", pady=2)
+        ttk.Button(dialog, text="Tạo liên kết tìm kiếm",
+                   command=search).pack(pady=4)
+        ttk.Separator(dialog).pack(fill="x", padx=10, pady=8)
+        ttk.Label(dialog, text="Lưu nguồn đã tìm được kèm sản phẩm:",
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=10)
+        url_var = tk.StringVar(value=product.get("nguon_web", ""))
+        row = ttk.Frame(dialog)
+        row.pack(fill="x", padx=10, pady=4)
+        ttk.Label(row, text="Link nguồn hãng/NPP:", width=22).pack(
+            side="left")
+        ttk.Entry(row, textvariable=url_var).pack(side="left", fill="x",
+                                                  expand=True)
+        row = ttk.Frame(dialog)
+        row.pack(fill="x", padx=10, pady=4)
+        ttk.Label(row, text="Quyền dùng ảnh:", width=22).pack(side="left")
+        rights_var = tk.StringVar(
+            value=product.get("trang_thai_quyen_anh")
+            or ai_assist.IMAGE_RIGHTS_STATUSES[0])
+        ttk.Combobox(row, textvariable=rights_var,
+                     values=ai_assist.IMAGE_RIGHTS_STATUSES,
+                     state="readonly", width=26).pack(side="left")
+        ttk.Label(row, text="Ngày cấp quyền:").pack(side="left", padx=8)
+        granted_var = tk.StringVar()
+        ttk.Entry(row, textvariable=granted_var, width=14).pack(
+            side="left")
+        ttk.Label(dialog, text="Thông số dán từ trang hãng/nhà cung cấp "
+                               "(AI cấu trúc + viết lại bài đăng):").pack(
+                                   anchor="w", padx=10, pady=(8, 2))
+        specs = tk.Text(dialog, width=88, height=7, wrap="word")
+        specs.pack(fill="x", padx=10)
+
+        def save_source():
+            if not product.get("id"):
+                messagebox.showinfo(
+                    "Chưa chọn sản phẩm",
+                    "Tích chọn sản phẩm trong bảng trước khi lưu nguồn.")
+                return
+            self.db.update("products", product["id"], {
+                "nguon_web": url_var.get().strip(),
+                "trang_thai_quyen_anh": rights_var.get(),
+                "nguon_anh": ai_assist.image_source_record(
+                    rights_var.get(), granted_var.get().strip(),
+                    url_var.get().strip())})
+            self.refresh()
+            messagebox.showinfo("Đã lưu nguồn",
+                                ai_assist.web_source_record(
+                                    url_var.get().strip(),
+                                    rights_var.get(),
+                                    granted_var.get().strip()))
+
+        def structure_specs():
+            pasted = specs.get("1.0", "end-1c").strip()
+            if not pasted:
+                messagebox.showinfo("Chưa dán thông số",
+                                    "Hãy dán thông số từ trang hãng/"
+                                    "nhà cung cấp.")
+                return
+            info = {"san": product.get("san", ""),
+                    "ten_goi_y": vars_["name"].get().strip(),
+                    "item_code": vars_["sku"].get().strip(),
+                    "link": url_var.get().strip()}
+            base = ai_assist.structure_product_text(info, pasted)
+            store, key = groq_key_or_none()
+            if key:
+                run_groq_async(
+                    dialog,
+                    lambda: ai_assist.groq_structure_product(
+                        key, info, pasted, model=store.load_model()),
+                    lambda result: self._preview_structured(
+                        dialog, result, rights_var.get(),
+                        granted_var.get().strip(),
+                        rights_var.get() != "Chưa xin quyền"))
+            else:
+                self._preview_structured(
+                    dialog, base, rights_var.get(),
+                    granted_var.get().strip(),
+                    rights_var.get() != "Chưa xin quyền")
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+        ttk.Button(btns, text="Lưu link nguồn + trạng thái quyền",
+                   command=save_source).pack(side="left", padx=4)
+        ttk.Button(btns, text="AI cấu trúc thông số đã dán…",
+                   command=structure_specs).pack(side="left", padx=4)
+        search()
 
     def copy_by_shop(self):
         shops = self.db.list_all("shops", "id ASC")

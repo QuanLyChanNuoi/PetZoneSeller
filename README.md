@@ -115,6 +115,72 @@ Dữ liệu lưu ngay trên máy của bạn tại:
   **AI viết lại (Groq)** + **Kiểm tra trùng lặp**; tab Hỗ trợ dịch có
   **AI dịch bằng Groq**): xem mục riêng bên dưới.
 
+## Mới ở v2.1.0 — AI chuẩn bị, bạn bấm xác nhận
+
+AI Groq (khóa miễn phí của bạn) hoặc bộ quy tắc cục bộ làm phần chuẩn
+bị/quyết định để bạn xác nhận nhanh trên Seller Centre. Mọi gợi ý đều
+ghi rõ nguồn: **AI Groq** hoặc **gợi ý theo quy tắc (chưa dùng AI)**
+khi chưa có khóa/mất mạng/hết hạn mức. App vẫn **không tự đẩy sản
+phẩm, không tự tạo Flash Sale, không tự đăng bài, không cào nội
+dung/ảnh của shop khác**.
+
+- **AI gợi ý lịch đẩy** (tab Đẩy sản phẩm): chấm điểm theo tốc độ bán
+  từ đơn đã ghi, tồn kho, biên lãi (giá vốn), thời gian chưa đẩy; chia
+  nhóm tối đa 5 sản phẩm cách nhau ≥4 giờ kèm lý do; **Áp dụng gợi ý**
+  tạo lịch + nhắc việc, **Mở shop để đẩy** mở đúng shop kèm checklist
+  tên sản phẩm sao chép sẵn. Groq có thể xếp lại nhóm từ số liệu tổng
+  hợp (chỉ tên + thống kê sản phẩm được gửi đi).
+- **AI gợi ý thông số Flash Sale** (tab Flash Sale): gợi ý % giảm/số
+  lượng/giới hạn đặt hàng theo giá/giá vốn/tồn kho/tốc độ bán, với
+  **sàn biên lãi** chỉnh được (mặc định giá sale ≥ giá vốn × 1,05,
+  không bao giờ dưới giá vốn) và trần % tồn kho; xem trước cũ → mới
+  kèm lý do/cảnh báo, áp dụng đã chọn/tất cả. Gợi ý của AI cũng bị
+  kẹp trong sàn giá vốn + tồn kho trước khi áp dụng.
+- **AI soạn bài đăng + Bộ nội dung để dán** (tab Kho sản phẩm/Sao chép
+  SP): từ dữ liệu sản phẩm của bạn + ghi chú → tiêu đề theo giới hạn
+  từng sàn, mô tả, từ khóa, ngành hàng, checklist thuộc tính/ảnh, giá
+  gợi ý theo giá vốn + biên mục tiêu. Lưu thành phiên bản, áp dụng vào
+  bản nháp, xuất CSV đăng hàng loạt, hoặc mở **Bộ nội dung để dán**:
+  từng trường (tiêu đề → ngành hàng → mô tả → giá → kho → thuộc tính)
+  một nút Sao chép đúng thứ tự form Seller Centre.
+- **Nhập sản phẩm từ link không cào** (Sao chép qua link): dán link
+  (app chỉ đọc mã shop/mã sản phẩm từ URL) + dán nội dung của
+  mình/nhà cung cấp (Trung/Anh được dịch) hoặc gõ thông số → AI/quy
+  tắc cấu trúc thành tên/ngành hàng/mô tả viết lại khác biệt/thuộc
+  tính, đánh dấu trường còn thiếu, không chép nguyên văn đoạn dài.
+  Ảnh chọn từ file của mình trên máy; AI chỉ gợi ý thứ tự/ảnh bìa/chữ
+  khung nhãn.
+- **AI trợ lý việc hôm nay** (tab Việc cần làm): xếp ưu tiên đẩy tới
+  hạn/Flash Sale sắp chạy/đơn chờ/tồn kho thấp kèm 1 dòng hành động;
+  bấm đúp nhảy tới đúng tab + mở shop.
+- **Ảnh sản phẩm của mình** (tab Ảnh sản phẩm): cho ảnh tự chụp/nhà
+  cung cấp, hãng cấp quyền/kho ảnh có giấy phép — tick xác nhận nguồn
+  + ghi nguồn/ngày cấp quyền kèm sản phẩm. **Tách nền cục bộ** bằng
+  Pillow thuần (flood-fill từ biên, thanh dung sai, làm mềm viền,
+  giữ ảnh đã có alpha; nền rối tách kém — chụp nền trơn tương phản),
+  **ghép nền mới** trắng/gradient/pastel/màu thương hiệu/ảnh nền tự
+  chọn, căn giữa chỉnh tỉ lệ, bóng đổ mềm, khung/nhãn/chữ/dấu tên
+  shop, xem trước trước/sau, xuất JPG/PNG vuông 1:1 nhiều kích thước
+  theo sàn, hàng loạt cùng một nền. Chuẩn hóa không tách nền: đệm/cắt
+  vuông 1:1, tăng sáng/nét. **AI gợi ý bộ ảnh**: bố cục bìa/chi tiết/
+  kích thước/cách dùng/đóng gói, chữ trên ảnh, màu nền hợp ngành
+  hàng, prompt tạo ảnh minh họa từ mô tả của bạn (ảnh tạo phải đúng
+  sản phẩm thật, không logo/thương hiệu người khác). Kèm **hướng dẫn
+  chụp nhanh bằng điện thoại** và **mẫu tin nhắn xin nhà cung cấp cấp
+  bộ ảnh + quyền dùng** (nút sao chép).
+  Bán cùng sản phẩm với shop khác vẫn **không** được dùng/tách/ghép
+  ảnh của shop đó hay xóa watermark của người khác: ảnh thuộc người
+  chụp/shop đó, đổi nền vẫn là ảnh phái sinh, dễ bị sàn quét trùng
+  hình và khiếu nại bản quyền.
+- **Tìm nguồn sản phẩm trên web** (tab Sao chép SP): nhập tên/thương
+  hiệu/SKU → mở tìm kiếm trang hãng chính thức, nhà phân phối Việt
+  Nam, catalogue/tài liệu PDF, thông số của hãng bằng trình duyệt;
+  lưu link nguồn + trạng thái quyền dùng ảnh (chưa xin/đã được cấp/
+  kho giấy phép/ảnh tự chụp) kèm sản phẩm; dán thông số từ trang
+  hãng/nhà cung cấp → AI cấu trúc + viết lại bài đăng. App không cào
+  web, không tự tải ảnh từ kết quả tìm kiếm, không lấy ảnh/mô tả của
+  shop bán lẻ khác.
+
 ## AI Groq (tùy chọn, dùng khóa miễn phí của bạn)
 
 Mục đích: tạo tiêu đề/mô tả **khác biệt, đúng quy định sàn** cho sản
@@ -170,7 +236,7 @@ mở đúng trang/shop, thông tin/checklist điền sẵn, bạn bấm xác nh�
 
 ## Cài đặt (khi đã có file bộ cài)
 
-1. Tải `GoSellerMienPhi-Setup-2.0.0.exe` từ GitHub Release / artifact.
+1. Tải `GoSellerMienPhi-Setup-2.1.0.exe` từ GitHub Release / artifact.
 2. Chạy file — cài cho người dùng hiện tại, **không cần quyền admin**,
    tự tạo biểu tượng **GoSeller miễn phí** ngoài Desktop (không có ô chọn).
 3. Mở app từ biểu tượng Desktop. Lần đầu có thể vào tab **Sao lưu →
@@ -193,7 +259,7 @@ Máy build hiện tại không phải Windows nên **chưa có file .exe**; bộ
 3. Vào tab **Actions** của repo → workflow **Build Windows installer** →
    **Run workflow** (tích "Tạo GitHub Release" nếu muốn có trang tải),
    hoặc đẩy tag `v2.0.0` để tự tạo Release.
-4. Tải `GoSellerMienPhi-Setup-2.0.0.exe` từ Release/artifact về cài.
+4. Tải `GoSellerMienPhi-Setup-2.1.0.exe` từ Release/artifact về cài.
 
 ## Chạy thử từ mã nguồn (dev)
 
@@ -229,7 +295,7 @@ Sau đó cài [Inno Setup 6](https://jrsoftware.org/isinfo.php) và chạy:
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-Kết quả: `installer\GoSellerMienPhi-Setup-2.0.0.exe`.
+Kết quả: `installer\GoSellerMienPhi-Setup-2.1.0.exe`.
 
 ## Cấu trúc
 
@@ -239,12 +305,14 @@ src/goseller_mien_phi/logic.py       logic thuần (test được headless)
 src/goseller_mien_phi/db.py          SQLite + sao lưu JSON/CSV
 src/goseller_mien_phi/app.py         giao diện Tkinter tiếng Việt
 src/goseller_mien_phi/shop_browser.py cửa sổ shop trong app (pywebview/WebView2)
-src/goseller_mien_phi/image_tools.py khung/nhãn ảnh + bảng size (Pillow)
+src/goseller_mien_phi/image_tools.py khung/nhãn, tách nền/ghép nền, bảng size (Pillow)
+src/goseller_mien_phi/groq_ai.py     Groq AI + khóa DPAPI trên máy người dùng
+src/goseller_mien_phi/ai_assist.py   AI/quy tắc: đẩy SP, Flash Sale, bài đăng, ảnh, việc
 src/goseller_mien_phi/update_check.py kiểm tra cập nhật từ GitHub của bạn
 tests/test_logic_db.py               test tự động
 tools/make_icon.py                   tạo assets/icon.ico
 goseller.spec                        PyInstaller (onefile, không console)
 installer.iss                        Inno Setup (Desktop icon luôn tạo)
 .github/workflows/build-windows.yml  build + Release trên GitHub Actions
-VERSION / version_info.txt           phiên bản 2.0.0
+VERSION / version_info.txt           phiên bản 2.1.0
 ```

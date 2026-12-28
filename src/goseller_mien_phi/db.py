@@ -36,7 +36,8 @@ TABLES = {
                              "ten_shop", "lien_he_luc", "ghi_chu"],
     "products": ["ten", "sku", "gia", "ton_kho", "san", "shop_id", "ten_shop",
                  "link", "anh_url", "trang_thai", "ghi_chu",
-                 "nganh_hang", "video_url", "sizechart", "gia_von"],
+                 "nganh_hang", "video_url", "sizechart", "gia_von",
+                 "nguon_anh", "nguon_web", "trang_thai_quyen_anh"],
     "flash_campaigns": ["shop_id", "ten_shop", "san", "ten", "trang_thai",
                         "bat_dau", "ket_thuc", "lap_lai", "ghi_chu"],
     "flash_campaign_items": ["campaign_id", "product_id", "ten_san_pham",
@@ -286,7 +287,8 @@ class Database:
                     f"ALTER TABLE shops ADD COLUMN {col} {ddl}")
         product_cols = [r[1] for r in self.conn.execute(
             "PRAGMA table_info(products)")]
-        for col in ("nganh_hang", "video_url", "sizechart"):
+        for col in ("nganh_hang", "video_url", "sizechart", "nguon_anh",
+                    "nguon_web", "trang_thai_quyen_anh"):
             if col not in product_cols:
                 self.conn.execute(
                     f"ALTER TABLE products ADD COLUMN {col} TEXT DEFAULT ''")

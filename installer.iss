@@ -1,10 +1,10 @@
 ; Inno Setup — GoSeller miễn phí (bản PC)
 ; Cài cho người dùng hiện tại (không cần quyền admin), luôn tạo biểu tượng
 ; ngoài Desktop, không có ô chọn (checkbox).
-; Build: ISCC.exe installer.iss  ->  installer\GoSellerMienPhi-Setup-2.0.0.exe
+; Build: ISCC.exe installer.iss  ->  installer\GoSellerMienPhi-Setup-2.1.0.exe
 
 #define MyAppName "GoSeller miễn phí"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppExeName "GoSellerMienPhi.exe"
 
 [Setup]
