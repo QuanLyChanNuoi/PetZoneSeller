@@ -10,7 +10,7 @@ on:
       release_tag:
         description: "Tag cho Release khi chạy tay (vd v1.0.0)"
         type: string
-        default: "v2.0.0"
+        default: "v2.1.0"
   push:
     tags:
       - "v*"
