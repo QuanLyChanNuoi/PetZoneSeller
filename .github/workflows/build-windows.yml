@@ -22,8 +22,18 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
+      # Repo dùng hash SHA-256 nên actions/checkout không fetch được;
+      # tải mã nguồn dạng zip qua GitHub API thay thế.
       - name: Lấy mã nguồn
-        uses: actions/checkout@v4
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "github-actions" }
+          Invoke-WebRequest -Uri "https://api.github.com/repos/${{ github.repository }}/zipball/${{ github.ref_name }}" -Headers $headers -OutFile source.zip
+          Expand-Archive source.zip -DestinationPath extracted
+          $inner = Get-ChildItem extracted | Select-Object -First 1
+          Get-ChildItem $inner.FullName -Force | Move-Item -Destination . -Force
 
       - name: Cài Python
         uses: actions/setup-python@v5
