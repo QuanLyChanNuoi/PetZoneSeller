@@ -50,7 +50,7 @@ Dữ liệu lưu ngay trên máy của bạn tại:
   chọn hoặc in tất cả bằng máy in mặc định của Windows.
 - **Kiểm tra cập nhật:** nút ở tab Tổng quan + kiểm tra yên lặng khi mở
   app, lấy thông tin từ repo GitHub của chính bạn
-  (`QuanLyChanNuoi/QuanLyChanNuoi-GoSellerMienPhi`). Có bản mới app chỉ
+  (`QuanLyChanNuoi/PetZoneSeller`). Có bản mới app chỉ
   báo và mở trang tải — không tự cài đặt. Cài đè bản mới giữ nguyên dữ
   liệu và hồ sơ đăng nhập các shop.
 
@@ -128,7 +128,7 @@ và khóa Groq từ `%APPDATA%\GoSellerMienPhi\` sang
 `%APPDATA%\PetZoneSeller\` (chỉ sao chép mục còn thiếu, không ghi
 đè dữ liệu mới, không xóa thư mục cũ). Repo GitHub và địa chỉ kiểm
 tra cập nhật giữ nguyên tên cũ
-(`QuanLyChanNuoi/QuanLyChanNuoi-GoSellerMienPhi`).
+(`QuanLyChanNuoi/PetZoneSeller`).
 
 ## Mới ở v2.2.1 — sửa lỗi chứng chỉ SSL khi kiểm tra cập nhật
 
@@ -307,7 +307,7 @@ Máy build hiện tại không phải Windows nên **chưa có file .exe**; bộ
 được tạo tự động bằng GitHub Actions trên máy Windows của GitHub:
 
 1. Tạo **repo GitHub trống** (Private hoặc Public đều được), ví dụ
-   `QuanLyChanNuoi/QuanLyChanNuoi-GoSellerMienPhi` (repo giữ nguyên
+   `QuanLyChanNuoi/PetZoneSeller` (repo đã đổi tên thành PetZoneSeller ngày 29/12/2026; link cũ tự chuyển hướng
    tên cũ sau khi app đổi tên), và đưa repo vào danh sách repo
    Muse được phép truy cập (nếu dùng Muse GitHub App).
 2. Báo Muse tên repo và **duyệt đẩy code** — Muse sẽ đẩy toàn bộ thư mục

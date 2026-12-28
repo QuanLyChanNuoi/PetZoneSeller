@@ -320,7 +320,7 @@ def is_newer_version(latest, current) -> bool:
     return a > b
 
 
-UPDATE_REPO = "QuanLyChanNuoi/QuanLyChanNuoi-GoSellerMienPhi"
+UPDATE_REPO = "QuanLyChanNuoi/PetZoneSeller"
 UPDATE_API_URL = (
     f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest")
 UPDATE_PAGE_URL = f"https://github.com/{UPDATE_REPO}/releases/latest"
