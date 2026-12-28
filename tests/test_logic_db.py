@@ -183,7 +183,9 @@ class DatabaseTest(unittest.TestCase):
             other.close()
 
     def test_no_credential_columns(self):
-        banned = ("password", "mat_khau", "cookie", "token", "proxy")
+        # v2: proxy host/port được lưu (không mật khẩu proxy);
+        # mật khẩu/cookie/token vẫn cấm tuyệt đối.
+        banned = ("password", "mat_khau", "cookie", "token")
         for table in ("shops", "products", "orders", "customers"):
             cols = [r[1].lower() for r in self.db.conn.execute(
                 f"PRAGMA table_info({table})")]

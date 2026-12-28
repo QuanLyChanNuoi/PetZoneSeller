@@ -6,14 +6,39 @@ Kết quả: dist/GoSellerMienPhi.exe
 """
 import os
 
+from PyInstaller.utils.hooks import collect_all
+
 ROOT = os.path.abspath(SPECPATH)
+
+# pywebview (cửa sổ shop trong app, WebView2 trên Windows) nạp động
+# nhiều module con + file dữ liệu (vd thư viện cầu nối .NET), nên gom
+# toàn bộ gói vào bản đóng gói. Thiếu pywebview lúc build thì app vẫn
+# chạy, cửa sổ shop tự chuyển sang trình duyệt hệ thống.
+_webview_datas, _webview_binaries, _webview_hidden = [], [], []
+try:
+    _webview_datas, _webview_binaries, _webview_hidden = collect_all(
+        "webview")
+except Exception:
+    pass
+# Cầu nối .NET của pywebview trên Windows (pythonnet/clr_loader).
+for _pkg in ("clr_loader", "pythonnet"):
+    try:
+        _d, _b, _h = collect_all(_pkg)
+        _webview_datas += _d
+        _webview_binaries += _b
+        _webview_hidden += _h
+    except Exception:
+        pass
 
 a = Analysis(
     [os.path.join(ROOT, "main.py")],
     pathex=[os.path.join(ROOT, "src")],
-    binaries=[],
-    datas=[],
-    hiddenimports=[],
+    binaries=_webview_binaries,
+    datas=_webview_datas,
+    hiddenimports=_webview_hidden + [
+        "webview.platforms.edgechromium",
+        "PIL.ImageTk",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

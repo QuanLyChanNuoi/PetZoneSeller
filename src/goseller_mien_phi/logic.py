@@ -26,7 +26,7 @@ SELLER_CENTRE_URLS = {
     "TikTok Shop": "https://seller-vn.tiktok.com/",
     "Lazada": "https://sellercenter.lazada.vn/",
     "Tiki": "https://sellercenter.tiki.vn/",
-    "Zalo": "https://oa.zalo.me/",
+    "Zalo": "https://chat.zalo.me/",
 }
 
 BUMP_CYCLE_HOURS = 4
@@ -35,6 +35,7 @@ BUMP_MAX_PRODUCTS = 5
 PRODUCT_CSV_FIELDS = [
     "ten", "sku", "gia", "ton_kho", "san", "ten_shop",
     "link", "anh_url", "trang_thai", "ghi_chu",
+    "nganh_hang", "video_url", "sizechart",
 ]
 
 
@@ -264,3 +265,351 @@ def packing_slips_html(orders: list[dict], generated_at=None) -> str:
 <p class="noprint">Tạo lúc {when} — nhấn Ctrl+P để in {len(orders)} phiếu.</p>
 {''.join(cards)}
 </body></html>"""
+
+
+# ---------- v2: cửa sổ shop trong app + kiểm tra cập nhật ----------
+
+def shop_start_url(shop: dict) -> str:
+    """URL mở cho shop: link Seller Centre riêng, không có thì mặc định sàn."""
+    link = str((shop or {}).get("link_seller_centre") or "").strip()
+    if link:
+        return link
+    return SELLER_CENTRE_URLS.get((shop or {}).get("san", ""), "")
+
+
+def profile_dir_name(shop_id, shop_name: str = "") -> str:
+    """Tên thư mục hồ sơ đăng nhập riêng của một shop.
+
+    Chỉ dựa vào id số (ổn định, không đổi khi đổi tên shop) nên không
+    bao giờ chứa ký tự đường dẫn nguy hiểm. Tên shop chỉ để tham khảo
+    trong giao diện, không đưa vào đường dẫn.
+    """
+    try:
+        sid = int(shop_id)
+    except (TypeError, ValueError):
+        raise ValueError(f"id shop không hợp lệ: {shop_id!r}")
+    if sid <= 0:
+        raise ValueError(f"id shop không hợp lệ: {shop_id!r}")
+    return f"shop-{sid}"
+
+
+def sanitize_path_component(text: str) -> str:
+    """Làm sạch một thành phần tên file/thư mục (bỏ / \\ : * ? \" < > |)."""
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", str(text or "")).strip()
+    cleaned = cleaned.strip(". ")
+    return cleaned or "shop"
+
+
+def parse_version(text) -> tuple:
+    """'v2.0.0' / '2.0' / '2.0.0-beta' -> (2, 0, 0). Không đọc được -> ()."""
+    match = re.search(r"(\d+(?:\.\d+)*)", str(text or ""))
+    if not match:
+        return ()
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def is_newer_version(latest, current) -> bool:
+    """True nếu latest > current (so theo từng số, thiếu coi như 0)."""
+    a, b = parse_version(latest), parse_version(current)
+    if not a:
+        return False
+    size = max(len(a), len(b))
+    a = a + (0,) * (size - len(a))
+    b = b + (0,) * (size - len(b))
+    return a > b
+
+
+UPDATE_REPO = "QuanLyChanNuoi/QuanLyChanNuoi-GoSellerMienPhi"
+UPDATE_API_URL = (
+    f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest")
+UPDATE_PAGE_URL = f"https://github.com/{UPDATE_REPO}/releases/latest"
+
+
+def parse_latest_release(payload: dict, current_version: str) -> dict:
+    """Đọc JSON GitHub Release mới nhất -> thông tin cập nhật.
+
+    Trả về dict: {latest, is_newer, page_url, download_url, name}.
+    Payload lỗi/thiếu trường thì is_newer=False, không ném ngoại lệ.
+    """
+    payload = payload or {}
+    tag = str(payload.get("tag_name") or "")
+    page_url = str(payload.get("html_url") or UPDATE_PAGE_URL)
+    download_url = ""
+    for asset in payload.get("assets") or []:
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "")
+        url = str(asset.get("browser_download_url") or "")
+        if url and name.lower().endswith(".exe"):
+            download_url = url
+            break
+    return {
+        "latest": tag.lstrip("vV"),
+        "tag": tag,
+        "is_newer": is_newer_version(tag, current_version),
+        "page_url": page_url,
+        "download_url": download_url,
+        "name": str(payload.get("name") or tag),
+    }
+
+
+# ---------- v2 mở rộng: đa sàn / khuyến mãi / báo cáo / dịch ----------
+
+PROMOTION_TYPES = ["Voucher của shop", "Combo khuyến mãi",
+                   "Mua kèm giảm giá", "Giảm giá sản phẩm"]
+PROMOTION_STATUSES = ["Nháp", "Đã lên lịch", "Đang chạy", "Đã kết thúc",
+                      "Hủy"]
+STAFF_ROLES = ["Chủ shop", "Nhân viên"]
+
+# Cột file đăng hàng loạt gợi ý theo sàn (mẫu chung để điền/đối chiếu;
+# người dùng kiểm tra lại mẫu chính thức hiện hành của sàn trước khi nạp).
+PLATFORM_CSV_FIELDS = {
+    "Shopee": ["Tên sản phẩm", "SKU", "Giá", "Tồn kho", "Mô tả",
+               "Link ảnh", "Danh mục"],
+    "TikTok Shop": ["Product Name", "SKU", "Price", "Stock",
+                    "Description", "Image URL", "Category"],
+    "Lazada": ["Product Name", "Seller SKU", "Price", "Quantity",
+               "Description", "Image URL", "Category"],
+    "Tiki": ["Tên sản phẩm", "SKU", "Giá bán", "Số lượng", "Mô tả",
+             "Link ảnh", "Danh mục"],
+}
+
+# Nhận diện cột khi nhập CSV xuất ra từ sàn (tiêu đề linh hoạt).
+_CSV_HEADER_ALIASES = {
+    "ten": ["ten", "tên", "tên sản phẩm", "product name", "name",
+            "product_name", "title"],
+    "sku": ["sku", "seller sku", "mã sku", "ma sku", "item sku",
+            "parent sku"],
+    "gia": ["gia", "giá", "giá bán", "price", "retail price", "gia ban"],
+    "ton_kho": ["ton_kho", "tồn kho", "số lượng", "stock", "quantity",
+                "inventory", "so luong"],
+    "link": ["link", "url", "product url", "link sản phẩm"],
+    "anh_url": ["anh_url", "link ảnh", "image url", "image", "ảnh",
+                "cover image"],
+    "ghi_chu": ["ghi_chu", "ghi chú", "mô tả", "description", "mo ta"],
+    "nganh_hang": ["nganh_hang", "ngành hàng", "danh mục", "category",
+                   "nganh hang"],
+    "video_url": ["video_url", "video", "link video", "video url"],
+    "sizechart": ["sizechart", "bảng size", "size chart", "bang size"],
+}
+
+
+def suggest_name_variant(name: str, platform: str, index: int = 0) -> str:
+    """Gợi ý biến thể tên khi nhân bản sang sàn khác để tránh trùng lặp."""
+    base = re.sub(r"\s*\[[^\]]+\]\s*$", "", str(name or "")).strip()
+    suffixes = [f"[{platform}]", f"- bản {platform}",
+                f"({platform} chính hãng)", f"- {platform}"]
+    return f"{base} {suffixes[index % len(suffixes)]}".strip()
+
+
+def apply_product_version(product: dict, version: dict | None) -> dict:
+    """Áp phiên bản kho (tên/mô tả/giá/ảnh) lên bản sao sản phẩm."""
+    result = dict(product or {})
+    if version:
+        if version.get("ten"):
+            result["ten"] = version["ten"]
+        if version.get("gia"):
+            result["gia"] = version["gia"]
+        if version.get("anh_url"):
+            result["anh_url"] = version["anh_url"]
+        if version.get("mo_ta"):
+            note = str(result.get("ghi_chu") or "").strip()
+            result["ghi_chu"] = (note + " | " if note else "") + \
+                str(version["mo_ta"])
+    return result
+
+
+def platform_products_csv(products: list[dict], platform: str) -> str:
+    """Xuất CSV mẫu đăng hàng loạt theo sàn từ kho sản phẩm của mình."""
+    fields = PLATFORM_CSV_FIELDS.get(platform,
+                                     PLATFORM_CSV_FIELDS["Shopee"])
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(fields)
+    for p in products or []:
+        writer.writerow([
+            p.get("ten", ""), p.get("sku", ""), p.get("gia", ""),
+            p.get("ton_kho", ""), p.get("ghi_chu", ""),
+            p.get("anh_url", ""), "",
+        ])
+    return buf.getvalue()
+
+
+def products_from_platform_csv(text: str, platform: str = "Shopee") -> list[dict]:
+    """Nhập CSV xuất ra từ sàn: map cột theo tiêu đề linh hoạt."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        return []
+    header_map = {}
+    normalized = {str(h or "").strip().lower(): h
+                  for h in reader.fieldnames}
+    for field, aliases in _CSV_HEADER_ALIASES.items():
+        for alias in aliases:
+            if alias in normalized:
+                header_map[field] = normalized[alias]
+                break
+    rows = []
+    for raw in reader:
+        if not raw:
+            continue
+        row = {field: str(raw.get(header) or "").strip()
+               for field, header in header_map.items()}
+        if not row.get("ten"):
+            continue
+        row["gia"] = parse_money(row.get("gia"))
+        try:
+            row["ton_kho"] = int(float(row.get("ton_kho") or 0))
+        except (TypeError, ValueError):
+            row["ton_kho"] = 0
+        row["san"] = platform if platform in PLATFORMS else "Shopee"
+        row["trang_thai"] = "Bản nháp"
+        row.setdefault("ten_shop", "")
+        rows.append({k: row.get(k, "") for k in PRODUCT_CSV_FIELDS})
+    return rows
+
+
+def revenue_report(orders: list[dict], group_by: str = "ngay") -> list[dict]:
+    """Doanh thu (đơn đang giao/đã giao) gom theo ngày/shop/sàn."""
+    groups = {}
+    for order in orders or []:
+        if order.get("trang_thai") not in ("Đang giao", "Đã giao"):
+            continue
+        if group_by == "shop":
+            key = order.get("ten_shop") or "(chưa gắn shop)"
+        elif group_by == "san":
+            key = order.get("san") or "(chưa rõ sàn)"
+        else:
+            key = str(order.get("ngay_dat") or "")[:10] or "(không ngày)"
+        bucket = groups.setdefault(
+            key, {"nhom": key, "so_don": 0, "doanh_thu": 0.0})
+        bucket["so_don"] += 1
+        bucket["doanh_thu"] += parse_money(order.get("tong_tien"))
+    return [groups[k] for k in sorted(groups)]
+
+
+def top_products(orders: list[dict], limit: int = 10) -> list[dict]:
+    """Sản phẩm xuất hiện nhiều nhất trong đơn đã ghi (theo tên ghi đơn)."""
+    counts = {}
+    for order in orders or []:
+        if order.get("trang_thai") in ("Đã hủy", "Hoàn/Trả"):
+            continue
+        name = str(order.get("san_pham") or "").strip()
+        if not name:
+            continue
+        bucket = counts.setdefault(
+            name, {"san_pham": name, "so_don": 0, "doanh_thu": 0.0})
+        bucket["so_don"] += 1
+        bucket["doanh_thu"] += parse_money(order.get("tong_tien"))
+    return sorted(counts.values(),
+                  key=lambda b: (-b["so_don"], -b["doanh_thu"]))[:limit]
+
+
+def report_csv(rows: list[dict]) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["Nhóm", "Số đơn", "Doanh thu"])
+    for row in rows or []:
+        writer.writerow([row.get("nhom", ""), row.get("so_don", 0),
+                         row.get("doanh_thu", 0)])
+    return buf.getvalue()
+
+
+def inventory_by_sku(products: list[dict]) -> list[dict]:
+    """Gom tồn kho cùng SKU trên các shop, đánh dấu lệch tồn kho."""
+    groups = {}
+    for p in products or []:
+        sku = str(p.get("sku") or "").strip()
+        if not sku:
+            continue
+        groups.setdefault(sku, []).append(p)
+    result = []
+    for sku in sorted(groups):
+        items = groups[sku]
+        stocks = [int(p.get("ton_kho") or 0) for p in items]
+        result.append({
+            "sku": sku,
+            "ten": items[0].get("ten", ""),
+            "shops": items,
+            "tong_ton": sum(stocks),
+            "lech": len(set(stocks)) > 1 and len(items) > 1,
+        })
+    return result
+
+
+def translate_url(text: str, source: str = "zh-CN",
+                  target: str = "vi") -> str:
+    """Link Google Translate với văn bản điền sẵn (người dùng tự mở)."""
+    from urllib.parse import quote
+
+    return ("https://translate.google.com/?sl=" + source + "&tl=" + target
+            + "&op=translate&text=" + quote(str(text or "")))
+
+
+GOOGLE_LENS_URL = "https://lens.google.com/"
+GOOGLE_TRANSLATE_IMAGE_URL = "https://translate.google.com/?sl=auto&tl=vi&op=images"
+
+
+# Deep link trang Seller Centre theo sàn — chỉ dùng URL chắc chắn;
+# sàn chưa chắc thì trả trang chủ Seller Centre của sàn đó.
+SHOP_DEEP_LINKS = {
+    "Shopee": {
+        "don_hang": "https://banhang.shopee.vn/portal/sale/order",
+        "san_pham": "https://banhang.shopee.vn/portal/product/list/all",
+        "chat": "https://banhang.shopee.vn/portal/chat",
+    },
+}
+
+
+def shop_deep_link(shop: dict, page: str) -> str:
+    links = SHOP_DEEP_LINKS.get((shop or {}).get("san", ""), {})
+    return links.get(page) or shop_start_url(shop or {})
+
+
+def parse_product_link(url: str) -> dict:
+    """Nhận diện sàn + mã shop/mã sản phẩm từ link sản phẩm.
+
+    Chỉ đọc cấu trúc URL người dùng dán vào — không tải/cào trang của
+    shop khác. Trả về {san, shop_code, item_code, link, ten_goi_y}.
+    """
+    from urllib.parse import unquote, urlparse
+
+    raw = str(url or "").strip()
+    parsed = urlparse(raw if "://" in raw else "https://" + raw)
+    host = (parsed.hostname or "").lower()
+    path = unquote(parsed.path or "")
+    result = {"san": "Khác", "shop_code": "", "item_code": "",
+              "link": raw, "ten_goi_y": ""}
+    slug = path.rstrip("/").rsplit("/", 1)[-1]
+    if "shopee" in host:
+        result["san"] = "Shopee"
+        match = re.search(r"-i\.(\d+)\.(\d+)", path)
+        if not match:
+            match = re.search(r"/product/(\d+)/(\d+)", path)
+        if match:
+            result["shop_code"], result["item_code"] = match.groups()
+            slug = re.sub(r"-i\.\d+\.\d+.*$", "", slug)
+    elif "tiktok" in host:
+        result["san"] = "TikTok Shop"
+        match = re.search(r"/product/(\d+)", path) or \
+            re.search(r"-(\d{10,})(?:\.html)?$", path)
+        if match:
+            result["item_code"] = match.group(1)
+    elif "lazada" in host:
+        result["san"] = "Lazada"
+        match = re.search(r"-i(\d+)(?:-s(\d+))?\.html", path)
+        if match:
+            result["item_code"] = match.group(1)
+            result["shop_code"] = match.group(2) or ""
+            slug = re.sub(r"-i\d+.*$", "", slug)
+    elif "tiki" in host:
+        result["san"] = "Tiki"
+        match = re.search(r"-p(\d+)\.html", path)
+        if match:
+            result["item_code"] = match.group(1)
+            slug = re.sub(r"-p\d+\.html$", "", slug)
+    name = re.sub(r"[-_]+", " ", slug).strip()
+    name = re.sub(r"\s+\d{6,}$", "", name).strip()
+    result["ten_goi_y"] = name[:1].upper() + name[1:] if name else ""
+    return result

@@ -28,9 +28,88 @@ Dữ liệu lưu ngay trên máy của bạn tại:
 - **Mẫu trả lời đánh giá 1–5 sao**, **album ảnh** (URL + nhãn),
   **sao lưu/khôi phục JSON**.
 
+## Mới ở v2.0.0
+
+- **Cửa sổ shop trong app:** ở tab **Gian hàng**, nút **Mở shop trong
+  app** mở một cửa sổ trình duyệt riêng cho shop đó (như bản gốc gom
+  nhiều gian hàng một màn hình), **Mở tất cả shop đang hoạt động** mở
+  đồng thời nhiều shop. Mỗi shop có **hồ sơ đăng nhập riêng** tại
+  `%APPDATA%\GoSellerMienPhi\profiles\shop-<id>\`: bạn tự đăng nhập
+  trên trang Seller Centre chính thức **một lần**, lần sau mở là vào
+  thẳng. Cột "Cửa sổ shop" cho biết shop nào đang mở; nút **Đóng cửa
+  sổ shop** và **Xóa hồ sơ đăng nhập shop này** (xóa xong lần sau phải
+  đăng nhập lại). Cần **WebView2 Runtime** — Windows 10/11 thường đã
+  có sẵn; nếu máy thiếu, app tự mở Seller Centre bằng trình duyệt mặc
+  định và báo link tải WebView2 chính thức của Microsoft:
+  https://developer.microsoft.com/microsoft-edge/webview2/
+- **Ảnh sản phẩm:** chèn khung + nhãn chữ (vd "SALE 50%") hàng loạt
+  cho ảnh trên máy, xem trước, giữ nguyên ảnh gốc; **tạo ảnh bảng quy
+  đổi kích cỡ** (PNG) từ các dòng size nhập vào.
+- **In đơn (PDF):** chọn thư mục file in, liệt kê PDF, mở/in file đã
+  chọn hoặc in tất cả bằng máy in mặc định của Windows.
+- **Kiểm tra cập nhật:** nút ở tab Tổng quan + kiểm tra yên lặng khi mở
+  app, lấy thông tin từ repo GitHub của chính bạn
+  (`QuanLyChanNuoi/QuanLyChanNuoi-GoSellerMienPhi`). Có bản mới app chỉ
+  báo và mở trang tải — không tự cài đặt. Cài đè bản mới giữ nguyên dữ
+  liệu và hồ sơ đăng nhập các shop.
+
+### Bổ sung để phủ đủ nhóm chức năng (v2)
+
+- **Bố cục cửa sổ chính:** thanh trên (Thêm shop, Mở tất cả shop, In
+  đơn, Kiểm tra cập nhật, Cài đặt, Tiện ích), **cột trái nền tối** lọc
+  theo sàn + danh sách shop (nhãn màu theo sàn, huy hiệu số việc cần
+  làm, chấm đang mở/đã đóng, tổng số tài khoản ở cuối cột; bấm shop là
+  mở/đưa cửa sổ shop lên trước, chuột phải có menu đơn hàng/sản
+  phẩm/chat/sửa/xóa/xóa hồ sơ), khu giữa là thanh shop đang mở + các
+  tab quản lý, **cột phải "Tiện ích bổ sung"** thu gọn được (màn hình
+  nhỏ tự thu gọn). Lưu ý: cửa sổ trình duyệt của mỗi shop là **cửa sổ
+  riêng** của hệ điều hành, khu giữa là trung tâm quản lý — app không
+  giả vờ nhúng tab trình duyệt vào trong cửa sổ chính.
+- **Việc cần làm:** gom đẩy sản phẩm tới hạn, Flash Sale/khuyến mãi sắp
+  bắt đầu, đơn chờ xử lý, tồn kho thấp theo shop; bấm mở đúng shop.
+- **Sao chép sản phẩm đa sàn (của mình):** nhân bản hàng loạt thành bản
+  nháp, gợi ý biến thể tên, **phiên bản kho** (tên/mô tả/giá/ảnh cho
+  từng shop), xuất CSV mẫu đăng hàng loạt theo sàn, nhập CSV xuất ra
+  từ sàn (map cột theo tiêu đề), đối chiếu tồn kho cùng SKU.
+- **Khuyến mãi:** kế hoạch voucher/combo/mua kèm giảm giá + Flash Sale
+  nhân bản lịch 7/30 ngày; tạo thật trên Seller Centre.
+- **Remarketing khách cũ:** lọc theo shop/thời gian mua, soạn tin theo
+  mẫu, sao chép + mở shop để **gửi tay từng khách**, ghi đã liên hệ.
+- **Nhân viên:** tài khoản cục bộ, PIN lưu dạng hash, vai trò chủ/nhân
+  viên, gán shop; nhân viên chỉ thấy shop được gán, không vào Sao
+  lưu/Nhân viên, không xóa dữ liệu. Không chia sẻ mật khẩu sàn.
+- **Proxy theo shop (tùy chọn, mặc định tắt):** lưu host:port (không
+  mật khẩu proxy), truyền cho WebView2 của cửa sổ shop qua biến môi
+  trường chính thức `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`
+  (`--proxy-server`). Chưa kiểm chứng trên Windows thật — nếu WebView2
+  không áp dụng, shop vẫn mở bằng kết nối thường.
+- **Hỗ trợ dịch:** dán văn bản Trung/Anh → mở Google Translate điền
+  sẵn; nút mở Google Lens / Translate ảnh. App không tự OCR, không
+  gửi ảnh đi khi bạn chưa bấm mở.
+- **Báo cáo:** doanh thu theo ngày/shop/sàn từ đơn đã ghi, biểu đồ cột,
+  sản phẩm bán chạy, xuất CSV.
+- **Màn hình Sao chép sản phẩm** (tab "Sao chép SP"): 3 thẻ **Sao chép
+  qua link** (dán link sản phẩm của bạn, app nhận diện sàn + mã
+  shop/mã sản phẩm từ URL, tạo bản nháp để bổ sung — không cào
+  ảnh/mô tả của shop khác), **Sao chép qua shop** (nhân bản toàn bộ/
+  đã chọn từ shop của mình sang shop đích, hoặc nhập CSV xuất từ
+  Seller Centre rồi nhân bản), **Quản lý phiên bản**; bảng dưới có
+  tích chọn hàng loạt, đếm "Tất cả X sp · Y đã chọn", tìm theo tên,
+  cột Tên | Ngành hàng, Ảnh, Video, Sizechart | Giá & Kho | Mô tả |
+  Hành động, nút xóa/nhân bản/xuất CSV đã chọn, bấm đúp để sửa dòng.
+
+Phần tự động của các phần mềm tương tự (tự đẩy, tự tạo Flash Sale,
+copy sản phẩm shop khác, nhắn hàng loạt, tra cứu Facebook từ số điện
+thoại) **không có** trong app này: thay bằng luồng hỗ trợ một chạm —
+mở đúng trang/shop, thông tin/checklist điền sẵn, bạn bấm xác nhận —
+để tránh shop bị sàn hạn chế/khóa.
+
 ## An toàn (ranh giới cứng)
 
-- Không lưu mật khẩu / cookie / token / proxy của sàn.
+- Không đọc/lưu mật khẩu / token / proxy của sàn. Cookie phiên đăng
+  nhập của cửa sổ shop chỉ nằm trong thư mục hồ sơ riêng của shop đó
+  trên máy bạn (như hồ sơ Chrome riêng), xóa được bất cứ lúc nào ở tab
+  Gian hàng. App không chèn mã hay tự thao tác gì trên trang của sàn.
 - Không tự đăng nhập, không seeding, không like/follow chéo,
   không nhắn tin hàng loạt.
 - Không tự đẩy sản phẩm, không tự tạo Flash Sale, không tự đăng bán,
@@ -40,7 +119,7 @@ Dữ liệu lưu ngay trên máy của bạn tại:
 
 ## Cài đặt (khi đã có file bộ cài)
 
-1. Tải `GoSellerMienPhi-Setup-1.0.0.exe` từ GitHub Release / artifact.
+1. Tải `GoSellerMienPhi-Setup-2.0.0.exe` từ GitHub Release / artifact.
 2. Chạy file — cài cho người dùng hiện tại, **không cần quyền admin**,
    tự tạo biểu tượng **GoSeller miễn phí** ngoài Desktop (không có ô chọn).
 3. Mở app từ biểu tượng Desktop. Lần đầu có thể vào tab **Sao lưu →
@@ -62,8 +141,8 @@ Máy build hiện tại không phải Windows nên **chưa có file .exe**; bộ
    này lên. (Muse không tự đẩy khi chưa được duyệt.)
 3. Vào tab **Actions** của repo → workflow **Build Windows installer** →
    **Run workflow** (tích "Tạo GitHub Release" nếu muốn có trang tải),
-   hoặc đẩy tag `v1.0.0` để tự tạo Release.
-4. Tải `GoSellerMienPhi-Setup-1.0.0.exe` từ Release/artifact về cài.
+   hoặc đẩy tag `v2.0.0` để tự tạo Release.
+4. Tải `GoSellerMienPhi-Setup-2.0.0.exe` từ Release/artifact về cài.
 
 ## Chạy thử từ mã nguồn (dev)
 
@@ -99,7 +178,7 @@ Sau đó cài [Inno Setup 6](https://jrsoftware.org/isinfo.php) và chạy:
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-Kết quả: `installer\GoSellerMienPhi-Setup-1.0.0.exe`.
+Kết quả: `installer\GoSellerMienPhi-Setup-2.0.0.exe`.
 
 ## Cấu trúc
 
@@ -108,10 +187,13 @@ main.py                              điểm vào
 src/goseller_mien_phi/logic.py       logic thuần (test được headless)
 src/goseller_mien_phi/db.py          SQLite + sao lưu JSON/CSV
 src/goseller_mien_phi/app.py         giao diện Tkinter tiếng Việt
+src/goseller_mien_phi/shop_browser.py cửa sổ shop trong app (pywebview/WebView2)
+src/goseller_mien_phi/image_tools.py khung/nhãn ảnh + bảng size (Pillow)
+src/goseller_mien_phi/update_check.py kiểm tra cập nhật từ GitHub của bạn
 tests/test_logic_db.py               test tự động
 tools/make_icon.py                   tạo assets/icon.ico
 goseller.spec                        PyInstaller (onefile, không console)
 installer.iss                        Inno Setup (Desktop icon luôn tạo)
 .github/workflows/build-windows.yml  build + Release trên GitHub Actions
-VERSION / version_info.txt           phiên bản 1.0.0
+VERSION / version_info.txt           phiên bản 2.0.0
 ```

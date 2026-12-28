@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 0),
-    prodvers=(1, 0, 0, 0),
+    filevers=(2, 0, 0, 0),
+    prodvers=(2, 0, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -19,12 +19,12 @@ VSVersionInfo(
             StringStruct('CompanyName', 'GoSeller mien phi'),
             StringStruct('FileDescription',
                          'GoSeller mien phi - Quan ly ban hang da kenh'),
-            StringStruct('FileVersion', '1.0.0'),
+            StringStruct('FileVersion', '2.0.0'),
             StringStruct('InternalName', 'GoSellerMienPhi'),
             StringStruct('LegalCopyright', 'Ban mien phi, ma nguon goc'),
             StringStruct('OriginalFilename', 'GoSellerMienPhi.exe'),
             StringStruct('ProductName', 'GoSeller mien phi'),
-            StringStruct('ProductVersion', '1.0.0'),
+            StringStruct('ProductVersion', '2.0.0'),
           ],
         )
       ]

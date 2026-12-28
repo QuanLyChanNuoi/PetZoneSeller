@@ -8,8 +8,11 @@ Không có trường mật khẩu/cookie/token/proxy ở bất kỳ bảng nào.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import sqlite3
 import sys
 from datetime import datetime
@@ -20,9 +23,20 @@ from . import logic
 APP_DIR_NAME = "GoSellerMienPhi"
 
 TABLES = {
-    "shops": ["san", "ten_shop", "link_seller_centre", "trang_thai", "ghi_chu"],
+    "shops": ["san", "ten_shop", "link_seller_centre", "trang_thai", "ghi_chu",
+              "proxy_host", "proxy_port", "proxy_bat"],
+    "product_versions": ["product_id", "ten_phien_ban", "ten", "mo_ta",
+                         "gia", "anh_url", "ghi_chu"],
+    "promotions": ["loai", "ten", "ma", "muc_giam", "dieu_kien", "shop_id",
+                   "ten_shop", "san", "bat_dau", "ket_thuc", "trang_thai",
+                   "ghi_chu"],
+    "staff": ["ten", "vai_tro", "pin_hash", "pin_salt", "trang_thai"],
+    "staff_shops": ["staff_id", "shop_id"],
+    "remarketing_contacts": ["customer_id", "ten_khach", "shop_id",
+                             "ten_shop", "lien_he_luc", "ghi_chu"],
     "products": ["ten", "sku", "gia", "ton_kho", "san", "shop_id", "ten_shop",
-                 "link", "anh_url", "trang_thai", "ghi_chu"],
+                 "link", "anh_url", "trang_thai", "ghi_chu",
+                 "nganh_hang", "video_url", "sizechart"],
     "bump_schedules": ["ten_nhom", "shop_id", "ten_shop", "san",
                        "product_ids", "next_at", "last_at", "cycle_hours",
                        "trang_thai", "ghi_chu"],
@@ -121,6 +135,53 @@ CREATE TABLE IF NOT EXISTS review_templates (
     so_sao INTEGER NOT NULL UNIQUE,
     noi_dung TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS product_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER,
+    ten_phien_ban TEXT NOT NULL,
+    ten TEXT DEFAULT '',
+    mo_ta TEXT DEFAULT '',
+    gia REAL DEFAULT 0,
+    anh_url TEXT DEFAULT '',
+    ghi_chu TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS promotions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    loai TEXT DEFAULT 'Voucher của shop',
+    ten TEXT NOT NULL,
+    ma TEXT DEFAULT '',
+    muc_giam TEXT DEFAULT '',
+    dieu_kien TEXT DEFAULT '',
+    shop_id INTEGER,
+    ten_shop TEXT DEFAULT '',
+    san TEXT DEFAULT 'Shopee',
+    bat_dau TEXT DEFAULT '',
+    ket_thuc TEXT DEFAULT '',
+    trang_thai TEXT DEFAULT 'Nháp',
+    ghi_chu TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS staff (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ten TEXT NOT NULL,
+    vai_tro TEXT DEFAULT 'Nhân viên',
+    pin_hash TEXT DEFAULT '',
+    pin_salt TEXT DEFAULT '',
+    trang_thai TEXT DEFAULT 'Đang hoạt động'
+);
+CREATE TABLE IF NOT EXISTS staff_shops (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_id INTEGER,
+    shop_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS remarketing_contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER,
+    ten_khach TEXT DEFAULT '',
+    shop_id INTEGER,
+    ten_shop TEXT DEFAULT '',
+    lien_he_luc TEXT DEFAULT '',
+    ghi_chu TEXT DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS images (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     url TEXT NOT NULL,
@@ -180,8 +241,25 @@ class Database:
         self.conn = sqlite3.connect(str(self.path))
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(_SCHEMA)
+        self._migrate_additive()
         self.conn.commit()
         self._seed_templates()
+
+    def _migrate_additive(self):
+        """Thêm cột mới cho DB v1 (chỉ thêm, không đổi/xóa dữ liệu cũ)."""
+        cols = [r[1] for r in self.conn.execute("PRAGMA table_info(shops)")]
+        for col, ddl in [("proxy_host", "TEXT DEFAULT ''"),
+                         ("proxy_port", "INTEGER DEFAULT 0"),
+                         ("proxy_bat", "INTEGER DEFAULT 0")]:
+            if col not in cols:
+                self.conn.execute(
+                    f"ALTER TABLE shops ADD COLUMN {col} {ddl}")
+        product_cols = [r[1] for r in self.conn.execute(
+            "PRAGMA table_info(products)")]
+        for col in ("nganh_hang", "video_url", "sizechart"):
+            if col not in product_cols:
+                self.conn.execute(
+                    f"ALTER TABLE products ADD COLUMN {col} TEXT DEFAULT ''")
 
     def close(self):
         self.conn.close()
@@ -351,7 +429,7 @@ class Database:
     def backup_dict(self) -> dict:
         return {
             "app": "GoSellerMienPhi",
-            "version": 1,
+            "version": 2,
             "exported_at": logic.to_iso(datetime.now()),
             "tables": {t: self.list_all(t, "id ASC") for t in TABLES},
         }
@@ -383,6 +461,239 @@ class Database:
                 counts[table] = len(rows)
         self._seed_templates()
         return counts
+
+    # ---------- v2 mở rộng ----------
+    def bulk_duplicate_products(self, product_ids, target_platform,
+                                target_shop_name="", target_shop_id=None,
+                                version_id=None) -> list[int]:
+        """Nhân bản hàng loạt sản phẩm CỦA MÌNH thành bản nháp sàn khác."""
+        version = self.get("product_versions", version_id) \
+            if version_id else None
+        created = []
+        for idx, product_id in enumerate(product_ids or []):
+            product = self.get("products", product_id)
+            if not product:
+                continue
+            base = logic.apply_product_version(product, version)
+            draft = logic.duplicate_product_draft(
+                base, target_platform, target_shop_name)
+            draft["ten"] = logic.suggest_name_variant(
+                base.get("ten", ""), target_platform, idx)
+            draft["shop_id"] = target_shop_id
+            created.append(self.insert("products", draft))
+        return created
+
+    def product_versions_of(self, product_id) -> list[dict]:
+        return [v for v in self.list_all("product_versions", "id ASC")
+                if v.get("product_id") == product_id]
+
+    def clone_flash_sale_days(self, flash_id, days: int) -> list[int]:
+        """Nhân bản kế hoạch Flash Sale cho các ngày tiếp theo (tuần/tháng)."""
+        from datetime import timedelta
+
+        base = self.get("flash_sales", flash_id)
+        if not base:
+            raise ValueError("Không tìm thấy kế hoạch Flash Sale.")
+        start = logic.parse_datetime(base.get("bat_dau"))
+        end = logic.parse_datetime(base.get("ket_thuc"))
+        if not start:
+            raise ValueError("Kế hoạch chưa có giờ bắt đầu.")
+        created = []
+        for offset in range(1, max(0, int(days)) + 1):
+            row = {k: base.get(k, "") for k in TABLES["flash_sales"]}
+            row["bat_dau"] = logic.to_iso(start + timedelta(days=offset))
+            row["ket_thuc"] = logic.to_iso(
+                end + timedelta(days=offset)) if end else ""
+            row["trang_thai"] = "Đã lên lịch"
+            created.append(self.insert("flash_sales", row))
+        return created
+
+    def task_list(self, now=None, low_stock_threshold: int = 5) -> list[dict]:
+        """Trung tâm việc cần làm: gom từ dữ liệu đã ghi, không quét sàn."""
+        from datetime import timedelta
+
+        moment = now or datetime.now()
+        tasks = []
+        for sched in self.due_bumps(moment):
+            tasks.append({
+                "loai": "Đẩy sản phẩm", "shop_id": sched.get("shop_id"),
+                "ten_shop": sched.get("ten_shop", ""),
+                "san": sched.get("san", ""),
+                "noi_dung": f"Nhóm '{sched['ten_nhom']}' tới hạn đẩy "
+                            f"({logic.format_datetime(sched['next_at'])})",
+                "han": sched.get("next_at", "")})
+        soon = moment + timedelta(hours=24)
+        for flash in self.list_all("flash_sales", "bat_dau ASC"):
+            if flash.get("trang_thai") not in ("Đã lên lịch", "Đang chạy"):
+                continue
+            start = logic.parse_datetime(flash.get("bat_dau"))
+            if start and moment <= start <= soon:
+                tasks.append({
+                    "loai": "Flash Sale", "shop_id": None,
+                    "ten_shop": "", "san": "",
+                    "noi_dung": f"Flash Sale '{flash['ten_san_pham']}' "
+                                f"bắt đầu {logic.format_datetime(start)}",
+                    "han": flash.get("bat_dau", "")})
+        for promo in self.list_all("promotions", "bat_dau ASC"):
+            if promo.get("trang_thai") not in ("Đã lên lịch", "Đang chạy"):
+                continue
+            start = logic.parse_datetime(promo.get("bat_dau"))
+            if start and moment <= start <= soon:
+                tasks.append({
+                    "loai": promo.get("loai", "Khuyến mãi"),
+                    "shop_id": promo.get("shop_id"),
+                    "ten_shop": promo.get("ten_shop", ""),
+                    "san": promo.get("san", ""),
+                    "noi_dung": f"'{promo['ten']}' bắt đầu "
+                                f"{logic.format_datetime(start)}",
+                    "han": promo.get("bat_dau", "")})
+        pending = {}
+        for order in self.list_all("orders"):
+            if order.get("trang_thai") == "Chờ xử lý":
+                key = (order.get("shop_id"), order.get("ten_shop", ""),
+                       order.get("san", ""))
+                pending[key] = pending.get(key, 0) + 1
+        for (shop_id, ten_shop, san), count in pending.items():
+            tasks.append({
+                "loai": "Đơn chờ xử lý", "shop_id": shop_id,
+                "ten_shop": ten_shop, "san": san,
+                "noi_dung": f"{count} đơn đang chờ xử lý", "han": ""})
+        for product in self.list_all("products"):
+            stock = int(product.get("ton_kho") or 0)
+            if product.get("trang_thai") == "Đang bán" and \
+                    stock <= low_stock_threshold:
+                tasks.append({
+                    "loai": "Tồn kho thấp",
+                    "shop_id": product.get("shop_id"),
+                    "ten_shop": product.get("ten_shop", ""),
+                    "san": product.get("san", ""),
+                    "noi_dung": f"'{product['ten']}' còn {stock} sản phẩm",
+                    "han": ""})
+        return tasks
+
+    def remarketing_customers(self, shop_name: str = "",
+                              min_days_since: int = 0,
+                              now=None) -> list[dict]:
+        """Khách cũ theo shop/thời gian mua gần nhất (từ đơn đã ghi)."""
+        moment = now or datetime.now()
+        last_order = {}
+        for order in self.list_all("orders"):
+            key = (str(order.get("ten_khach") or "").strip().casefold(),
+                   str(order.get("sdt") or "").strip())
+            when = logic.parse_datetime(order.get("ngay_dat"))
+            if when and (key not in last_order
+                         or when > last_order[key][0]):
+                last_order[key] = (when, order)
+        result = []
+        for customer in self.list_all("customers", "id ASC"):
+            key = (str(customer.get("ten_khach") or "").strip().casefold(),
+                   str(customer.get("sdt") or "").strip())
+            entry = last_order.get(key)
+            # Khách chưa có đơn khớp theo tên (không xét SĐT) vẫn xét.
+            if entry is None:
+                for (name, _sdt), value in last_order.items():
+                    if name == key[0]:
+                        entry = value
+                        break
+            last_at = entry[0] if entry else None
+            last_shop = entry[1].get("ten_shop", "") if entry else ""
+            if shop_name and last_shop != shop_name:
+                continue
+            days = (moment - last_at).days if last_at else None
+            if min_days_since and (days is None or days < min_days_since):
+                continue
+            contacted = [c for c in self.list_all(
+                "remarketing_contacts", "id DESC")
+                if c.get("customer_id") == customer["id"]]
+            result.append({
+                **customer,
+                "lan_mua_gan_nhat": logic.to_iso(last_at) if last_at else "",
+                "so_ngay_tu_lan_mua": days,
+                "shop_lan_mua": last_shop,
+                "da_lien_he_luc": contacted[0]["lien_he_luc"]
+                if contacted else "",
+            })
+        return result
+
+    def mark_remarketing_contacted(self, customer_id, ten_khach="",
+                                   shop_id=None, ten_shop="") -> int:
+        return self.insert("remarketing_contacts", {
+            "customer_id": customer_id, "ten_khach": ten_khach,
+            "shop_id": shop_id, "ten_shop": ten_shop,
+            "lien_he_luc": logic.to_iso(datetime.now())})
+
+    # ---------- Nhân viên / phân quyền cục bộ ----------
+    @staticmethod
+    def _hash_pin(pin: str, salt: str) -> str:
+        return hashlib.pbkdf2_hmac(
+            "sha256", str(pin).encode("utf-8"),
+            bytes.fromhex(salt), 120_000).hex()
+
+    def create_staff(self, ten: str, vai_tro: str, pin: str,
+                     shop_ids=None) -> int:
+        if vai_tro not in logic.STAFF_ROLES:
+            raise ValueError("Vai trò không hợp lệ.")
+        if not str(pin or "").strip():
+            raise ValueError("Hãy đặt mã PIN cho tài khoản.")
+        salt = secrets.token_hex(16)
+        staff_id = self.insert("staff", {
+            "ten": ten, "vai_tro": vai_tro,
+            "pin_hash": self._hash_pin(pin, salt), "pin_salt": salt,
+            "trang_thai": "Đang hoạt động"})
+        self.set_staff_shops(staff_id, shop_ids or [])
+        return staff_id
+
+    def verify_staff_pin(self, staff_id, pin: str) -> bool:
+        row = self.get("staff", staff_id)
+        if not row or not row.get("pin_hash"):
+            return False
+        return hmac.compare_digest(
+            self._hash_pin(pin, row["pin_salt"]), row["pin_hash"])
+
+    def set_staff_shops(self, staff_id, shop_ids) -> None:
+        self.conn.execute("DELETE FROM staff_shops WHERE staff_id = ?",
+                          (staff_id,))
+        self.conn.commit()
+        for shop_id in shop_ids or []:
+            self.insert("staff_shops",
+                        {"staff_id": staff_id, "shop_id": int(shop_id)})
+
+    def staff_shop_ids(self, staff_id) -> list[int]:
+        return [r["shop_id"] for r in self.list_all("staff_shops", "id ASC")
+                if r.get("staff_id") == staff_id]
+
+    def create_drafts_from_links(self, links) -> list[dict]:
+        """Tạo bản nháp từ link sản phẩm người dùng dán (không cào trang)."""
+        created = []
+        for link in links or []:
+            link = str(link or "").strip()
+            if not link:
+                continue
+            info = logic.parse_product_link(link)
+            name = info["ten_goi_y"] or "Sản phẩm từ link (cần bổ sung)"
+            note = "Bản nháp tạo từ link, cần bổ sung giá/kho/mô tả."
+            if info["shop_code"] or info["item_code"]:
+                note += (f" Mã shop: {info['shop_code'] or '—'}, "
+                         f"mã sản phẩm: {info['item_code'] or '—'}.")
+            product_id = self.insert("products", {
+                "ten": name, "sku": info["item_code"],
+                "san": info["san"], "link": info["link"],
+                "trang_thai": "Bản nháp", "ghi_chu": note})
+            created.append({**info, "id": product_id})
+        return created
+
+    def duplicate_shop_products(self, source_shop_id, target_platform,
+                                target_shop_name="", target_shop_id=None,
+                                product_ids=None) -> list[int]:
+        """Nhân bản sản phẩm của shop nguồn (của mình) sang shop đích."""
+        products = [p for p in self.list_all("products", "id ASC")
+                    if p.get("shop_id") == source_shop_id]
+        if product_ids is not None:
+            wanted = set(product_ids)
+            products = [p for p in products if p["id"] in wanted]
+        return self.bulk_duplicate_products(
+            [p["id"] for p in products], target_platform,
+            target_shop_name, target_shop_id)
 
     # ---------- Dữ liệu mẫu (minh họa, xóa được) ----------
     def seed_sample_data(self) -> None:

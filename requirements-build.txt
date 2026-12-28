@@ -1,3 +1,4 @@
-# Chỉ cần khi build trên Windows/CI. App chạy không cần thư viện ngoài.
+# Cần khi build trên Windows/CI và khi chạy cửa sổ shop trong app (v2).
 pyinstaller>=6.0
 pillow>=10.0
+pywebview>=5.0

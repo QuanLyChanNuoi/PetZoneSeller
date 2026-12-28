@@ -1,28 +1,33 @@
 """Giao diện Tkinter tiếng Việt cho GoSeller miễn phí (bản PC).
 
-Chạy offline, dữ liệu SQLite trên máy người dùng. App không lưu
-mật khẩu/cookie/token/proxy, không tự đăng nhập hay tự thao tác trên
-sàn — mọi thao tác trên sàn do người dùng tự xác nhận trên trang
-Seller Centre/Kênh Người Bán chính thức mở bằng trình duyệt.
+Dữ liệu SQLite trên máy người dùng. App không đọc/lưu mật khẩu, không
+tự đăng nhập hay tự thao tác trên sàn — người dùng tự đăng nhập và tự
+xác nhận mọi thao tác trên trang Seller Centre chính thức. Cửa sổ shop
+trong app (v2) dùng hồ sơ trình duyệt riêng cho từng shop trên máy
+người dùng, giống hồ sơ Chrome riêng; cookie đăng nhập chỉ nằm trong
+thư mục hồ sơ của shop đó.
 """
 from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import logic
+from . import image_tools, logic, shop_browser, update_check
 from .db import Database, default_data_dir
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 APP_TITLE = f"GoSeller miễn phí {VERSION} — Quản lý bán hàng đa kênh"
 
 
@@ -57,9 +62,15 @@ class CrudTab(ttk.Frame):
             self.tree.column(key, width=width, anchor="w")
         scroll = ttk.Scrollbar(left, orient="vertical",
                                command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        hscroll = ttk.Scrollbar(left, orient="horizontal",
+                                command=self.tree.xview)
+        self.tree.configure(yscrollcommand=scroll.set,
+                            xscrollcommand=hscroll.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        hscroll.grid(row=1, column=0, sticky="ew")
+        left.rowconfigure(0, weight=1)
+        left.columnconfigure(0, weight=1)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
         form = ttk.LabelFrame(body, text="Chi tiết", padding=8)
@@ -72,10 +83,10 @@ class CrudTab(ttk.Frame):
             if kind == "combo":
                 var = tk.StringVar(value=options[0] if options else "")
                 widget = ttk.Combobox(form, textvariable=var,
-                                      values=options, width=30)
+                                      values=options, width=24)
             elif kind == "text":
                 var = tk.StringVar()
-                widget = tk.Text(form, width=32, height=4, wrap="word")
+                widget = tk.Text(form, width=24, height=4, wrap="word")
                 widget.bind("<KeyRelease>",
                             lambda _e, k=key, w=widget:
                             self.vars[k].set(w.get("1.0", "end-1c")))
@@ -83,7 +94,7 @@ class CrudTab(ttk.Frame):
                 self.text_widgets[key] = widget
             else:
                 var = tk.StringVar()
-                widget = ttk.Entry(form, textvariable=var, width=32)
+                widget = ttk.Entry(form, textvariable=var, width=24)
             self.vars[key] = var
             widget.grid(row=row, column=1, sticky="ew", pady=2)
             row += 1
@@ -169,6 +180,12 @@ class CrudTab(ttk.Frame):
         self.app.refresh_dashboard()
 
     def delete(self):
+        if self.app.is_staff():
+            messagebox.showwarning(
+                "Không có quyền",
+                "Tài khoản nhân viên không được xóa dữ liệu. "
+                "Hãy nhờ chủ shop.")
+            return
         sel = self.tree.selection()
         if not sel:
             messagebox.showinfo("Chưa chọn", "Hãy chọn dòng cần xóa.")
@@ -196,24 +213,70 @@ def open_url(url):
 
 class ShopsTab(CrudTab):
     table = "shops"
-    columns = [("san", "Sàn", 110), ("ten_shop", "Tên shop", 200),
-               ("trang_thai", "Trạng thái", 130), ("ghi_chu", "Ghi chú", 220)]
+    columns = [("san", "Sàn", 100), ("ten_shop", "Tên shop", 190),
+               ("trang_thai", "Trạng thái", 120),
+               ("cua_so", "Cửa sổ shop", 110), ("ghi_chu", "Ghi chú", 200)]
     fields = [
         ("san", "Sàn", "combo", logic.PLATFORMS),
         ("ten_shop", "Tên shop *", "entry", None),
         ("link_seller_centre", "Link Seller Centre", "entry", None),
         ("trang_thai", "Trạng thái", "combo", logic.SHOP_STATUSES),
+        ("proxy_host", "Proxy host (tùy chọn)", "entry", None),
+        ("proxy_port", "Proxy port", "entry", None),
+        ("proxy_bat", "Bật proxy (1/0)", "combo", ["0", "1"]),
         ("ghi_chu", "Ghi chú", "text", None),
     ]
 
     def validate(self, data):
         return [] if data["ten_shop"] else ["Hãy nhập tên shop."]
 
+    def collect(self):
+        data = super().collect()
+        try:
+            data["proxy_port"] = int(data["proxy_port"] or 0)
+        except ValueError:
+            data["proxy_port"] = 0
+        data["proxy_bat"] = 1 if str(data["proxy_bat"]) == "1" else 0
+        return data
+
+    def rows(self):
+        rows = super().rows()
+        allowed = self.app.allowed_shop_ids()
+        if allowed is not None:
+            rows = [r for r in rows if r["id"] in allowed]
+        return rows
+
+    def display_row(self, row):
+        values = super().display_row(row)
+        values[3] = "🟢 Đang mở" if self.app.shop_is_open(row["id"]) \
+            else "Đã đóng"
+        return values
+
+    def build_toolbar(self):
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(0, 6))
+        ttk.Button(bar, text="Mở shop trong app",
+                   command=self.open_in_app).pack(side="left")
+        ttk.Button(bar, text="Mở tất cả shop đang hoạt động",
+                   command=self.open_all_active).pack(side="left", padx=6)
+        ttk.Button(bar, text="Đóng cửa sổ shop",
+                   command=self.close_window).pack(side="left")
+        ttk.Button(bar, text="Xóa hồ sơ đăng nhập shop này",
+                   command=self.delete_profile).pack(side="left", padx=6)
+        ttk.Label(self, text="Mỗi shop mở một cửa sổ riêng trong app với hồ "
+                             "sơ đăng nhập riêng trên máy của bạn — đăng nhập "
+                             "một lần, lần sau mở là vào thẳng. Bạn tự đăng "
+                             "nhập trên trang chính thức của sàn; app không "
+                             "đọc/lưu mật khẩu, cookie chỉ nằm trong thư mục "
+                             "hồ sơ của shop đó. Proxy theo shop mặc định tắt; "
+                             "khi bật, app truyền host:port cho WebView2 của "
+                             "cửa sổ shop đó (không lưu mật khẩu proxy) — "
+                             "hiệu quả thực tế phụ thuộc WebView2 trên máy.",
+                  wraplength=1080).pack(anchor="w", pady=(0, 8))
+
     def build_actions(self, buttons):
-        ttk.Button(buttons, text="Mở Seller Centre chính thức",
+        ttk.Button(buttons, text="Mở Seller Centre bằng trình duyệt ngoài",
                    command=self.open_centre).pack(side="left", padx=6)
-        ttk.Label(buttons, text="(app không lưu mật khẩu — bạn tự đăng nhập "
-                                "trên trang của sàn)").pack(side="left")
 
     def open_centre(self):
         url = self.vars["link_seller_centre"].get().strip()
@@ -224,6 +287,59 @@ class ShopsTab(CrudTab):
         else:
             messagebox.showinfo("Chưa có link",
                                 "Hãy nhập link Seller Centre của shop.")
+
+    def _require_shop(self):
+        row = self.selected_row()
+        if not row:
+            messagebox.showinfo("Chưa chọn shop",
+                                "Hãy chọn một shop trong danh sách trước.")
+        return row
+
+    def open_in_app(self):
+        row = self._require_shop()
+        if row:
+            self.app.open_shop_window(row)
+
+    def open_all_active(self):
+        shops = [s for s in self.db.list_all("shops", "id ASC")
+                 if s.get("trang_thai") == "Đang hoạt động"]
+        if not shops:
+            messagebox.showinfo("Chưa có shop",
+                                "Chưa có shop nào đang hoạt động.")
+            return
+        for shop in shops:
+            self.app.open_shop_window(shop, quiet=True)
+        self.refresh()
+
+    def close_window(self):
+        row = self._require_shop()
+        if row and not self.app.close_shop_window(row["id"]):
+            messagebox.showinfo("Chưa mở",
+                                "Cửa sổ của shop này chưa được mở.")
+
+    def delete_profile(self):
+        row = self._require_shop()
+        if not row:
+            return
+        if self.app.shop_is_open(row["id"]):
+            messagebox.showwarning(
+                "Cửa sổ đang mở",
+                "Hãy đóng cửa sổ của shop này trước khi xóa hồ sơ "
+                "đăng nhập.")
+            return
+        if not messagebox.askyesno(
+                "Xóa hồ sơ đăng nhập?",
+                f"Xóa hồ sơ đăng nhập của shop '{row['ten_shop']}'?\n"
+                "Lần mở sau bạn sẽ phải đăng nhập lại. Dữ liệu quản lý "
+                "trong app không bị ảnh hưởng."):
+            return
+        try:
+            shop_browser.delete_shop_profile(row["id"])
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Không xóa được", str(exc))
+            return
+        messagebox.showinfo("Đã xóa",
+                            "Đã xóa hồ sơ đăng nhập của shop.")
 
 
 class ProductsTab(CrudTab):
@@ -242,7 +358,10 @@ class ProductsTab(CrudTab):
         ("link", "Link sản phẩm", "entry", None),
         ("anh_url", "URL ảnh", "entry", None),
         ("trang_thai", "Trạng thái", "combo", logic.PRODUCT_STATUSES),
-        ("ghi_chu", "Ghi chú", "text", None),
+        ("nganh_hang", "Ngành hàng", "entry", None),
+        ("video_url", "Link video", "entry", None),
+        ("sizechart", "Sizechart", "entry", None),
+        ("ghi_chu", "Ghi chú / Mô tả", "text", None),
     ]
 
     def build_toolbar(self):
@@ -260,6 +379,7 @@ class ProductsTab(CrudTab):
                          side="left", padx=4)
         ttk.Button(bar, text="Tìm / Lọc", command=self.refresh).pack(
             side="left")
+        self.build_extra_actions()
 
     def rows(self):
         return self.db.search_products(self.search_var.get().strip(),
@@ -292,6 +412,241 @@ class ProductsTab(CrudTab):
         ttk.Button(buttons, text="Mở link sản phẩm",
                    command=lambda: open_url(
                        self.vars["link"].get().strip())).pack(side="left")
+
+    def build_extra_actions(self):
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(0, 8))
+        ttk.Button(bar, text="Nhân bản hàng loạt đã chọn…",
+                   command=self.bulk_duplicate).pack(side="left")
+        ttk.Button(bar, text="Xuất CSV đăng hàng loạt theo sàn…",
+                   command=self.export_platform_csv).pack(side="left", padx=6)
+        ttk.Button(bar, text="Nhập CSV từ sàn…",
+                   command=self.import_platform_csv).pack(side="left")
+        ttk.Button(bar, text="Phiên bản kho của sản phẩm…",
+                   command=self.product_versions).pack(side="left", padx=6)
+        ttk.Button(bar, text="Đồng bộ tồn kho theo SKU…",
+                   command=self.inventory_sync).pack(side="left")
+
+    def _target_shop_dialog(self, title):
+        dialog = tk.Toplevel(self)
+        dialog.title(title)
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(dialog, text="Sàn đích:").grid(
+            row=0, column=0, sticky="w", padx=8, pady=6)
+        platform_var = tk.StringVar(value="TikTok Shop")
+        ttk.Combobox(dialog, textvariable=platform_var,
+                     values=logic.PLATFORMS, width=24).grid(
+                         row=0, column=1, padx=8, pady=6)
+        shops = self.db.list_all("shops", "id ASC")
+        labels = ["(không gắn shop)"] + [
+            f"{s['id']} - {s['ten_shop']} ({s['san']})" for s in shops]
+        ttk.Label(dialog, text="Shop đích:").grid(
+            row=1, column=0, sticky="w", padx=8, pady=6)
+        shop_var = tk.StringVar(value=labels[0])
+        ttk.Combobox(dialog, textvariable=shop_var, values=labels,
+                     width=36).grid(row=1, column=1, padx=8, pady=6)
+        return dialog, platform_var, shop_var
+
+    @staticmethod
+    def _parse_shop_label(label):
+        if " - " in label:
+            return int(label.split(" - ")[0])
+        return None
+
+    def bulk_duplicate(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo(
+                "Chưa chọn sản phẩm",
+                "Giữ Ctrl chọn nhiều sản phẩm của bạn cần nhân bản.")
+            return
+        dialog, platform_var, shop_var = self._target_shop_dialog(
+            "Nhân bản hàng loạt thành bản nháp")
+        ttk.Label(dialog, text=f"Sẽ tạo {len(sel)} bản nháp trong kho của "
+                               "bạn, tên được gợi ý biến thể để tránh "
+                               "trùng lặp. Bạn tự kiểm tra và tự đăng trên "
+                               "Seller Centre chính thức.",
+                  wraplength=380).grid(row=2, column=0, columnspan=2,
+                                       padx=8, pady=6)
+
+        def confirm():
+            shop_id = self._parse_shop_label(shop_var.get())
+            shop = self.db.get("shops", shop_id) if shop_id else None
+            created = self.db.bulk_duplicate_products(
+                [int(i) for i in sel], platform_var.get(),
+                shop["ten_shop"] if shop else "", shop_id)
+            dialog.destroy()
+            self.refresh()
+            self.app.refresh_dashboard()
+            messagebox.showinfo(
+                "Đã nhân bản", f"Đã tạo {len(created)} bản nháp.")
+        ttk.Button(dialog, text="Tạo bản nháp", command=confirm).grid(
+            row=3, column=1, sticky="e", padx=8, pady=8)
+
+    def export_platform_csv(self):
+        sel = self.tree.selection()
+        products = [self.db.get("products", int(i)) for i in sel] \
+            if sel else self.rows()
+        if not products:
+            messagebox.showinfo("Chưa có sản phẩm",
+                                "Kho chưa có sản phẩm để xuất.")
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("Xuất CSV đăng hàng loạt")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(dialog, text="Sàn:").grid(row=0, column=0, padx=8, pady=6)
+        platform_var = tk.StringVar(value="Shopee")
+        ttk.Combobox(dialog, textvariable=platform_var,
+                     values=list(logic.PLATFORM_CSV_FIELDS),
+                     width=24).grid(row=0, column=1, padx=8, pady=6)
+        ttk.Label(dialog, text="File mẫu chung để điền/đối chiếu — kiểm "
+                               "tra lại mẫu đăng hàng loạt chính thức "
+                               "hiện hành của sàn trước khi nạp.",
+                  wraplength=360).grid(row=1, column=0, columnspan=2,
+                                       padx=8, pady=6)
+
+        def confirm():
+            platform = platform_var.get()
+            path = filedialog.asksaveasfilename(
+                title="Lưu CSV đăng hàng loạt", defaultextension=".csv",
+                filetypes=[("CSV", "*.csv")],
+                initialfile=f"dang-hang-loat-{platform}.csv")
+            if not path:
+                return
+            Path(path).write_text(
+                "\ufeff" + logic.platform_products_csv(products, platform),
+                encoding="utf-8")
+            dialog.destroy()
+            messagebox.showinfo(
+                "Đã xuất", f"Đã xuất {len(products)} sản phẩm:\n{path}")
+        ttk.Button(dialog, text="Xuất CSV", command=confirm).grid(
+            row=2, column=1, sticky="e", padx=8, pady=8)
+
+    def import_platform_csv(self):
+        path = filedialog.askopenfilename(
+            title="Nhập CSV xuất ra từ sàn",
+            filetypes=[("CSV", "*.csv")])
+        if not path:
+            return
+        platform = self.filter_var.get()
+        if platform == "Tất cả":
+            platform = "Shopee"
+        rows = logic.products_from_platform_csv(
+            Path(path).read_text(encoding="utf-8-sig"), platform)
+        for row in rows:
+            self.db.insert("products", row)
+        self.refresh()
+        self.app.refresh_dashboard()
+        messagebox.showinfo(
+            "Đã nhập", f"Đã nhập {len(rows)} sản phẩm dạng bản nháp "
+                       f"({platform}). Kiểm tra lại trước khi đăng.")
+
+    def product_versions(self):
+        row = self.selected_row()
+        if not row:
+            messagebox.showinfo("Chưa chọn sản phẩm",
+                                "Hãy chọn sản phẩm cần phiên bản kho.")
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title(f"Phiên bản kho — {row['ten']}")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        tree = ttk.Treeview(
+            dialog, columns=("ten_pb", "ten", "gia"),
+            show="headings", height=6)
+        for key, title, width in [("ten_pb", "Phiên bản", 150),
+                                  ("ten", "Tên dùng cho shop", 280),
+                                  ("gia", "Giá", 100)]:
+            tree.heading(key, text=title)
+            tree.column(key, width=width)
+        tree.pack(fill="x", padx=8, pady=8)
+        vars_ = {}
+        for label, key in [("Tên phiên bản *", "ten_phien_ban"),
+                           ("Tên sản phẩm", "ten"), ("Mô tả", "mo_ta"),
+                           ("Giá (đ)", "gia"), ("URL ảnh", "anh_url")]:
+            frame = ttk.Frame(dialog)
+            frame.pack(fill="x", padx=8, pady=2)
+            ttk.Label(frame, text=label, width=18).pack(side="left")
+            var = tk.StringVar()
+            vars_[key] = var
+            ttk.Entry(frame, textvariable=var).pack(
+                side="left", fill="x", expand=True)
+
+        def reload_versions():
+            tree.delete(*tree.get_children())
+            for v in self.db.product_versions_of(row["id"]):
+                tree.insert("", "end", iid=str(v["id"]),
+                            values=(v["ten_phien_ban"], v["ten"],
+                                    logic.format_money(v["gia"])))
+
+        def save_version():
+            data = {k: v.get().strip() for k, v in vars_.items()}
+            if not data["ten_phien_ban"]:
+                messagebox.showwarning("Thiếu tên",
+                                       "Hãy đặt tên phiên bản.")
+                return
+            data["product_id"] = row["id"]
+            data["gia"] = logic.parse_money(data["gia"])
+            self.db.insert("product_versions", data)
+            reload_versions()
+
+        def duplicate_with_version():
+            sel = tree.selection()
+            if not sel:
+                messagebox.showinfo("Chưa chọn phiên bản",
+                                    "Hãy chọn một phiên bản.")
+                return
+            version_id = int(sel[0])
+            dialog.destroy()
+            target, platform_var, shop_var = self._target_shop_dialog(
+                "Nhân bản theo phiên bản kho")
+
+            def confirm():
+                shop_id = self._parse_shop_label(shop_var.get())
+                shop = self.db.get("shops", shop_id) if shop_id else None
+                self.db.bulk_duplicate_products(
+                    [row["id"]], platform_var.get(),
+                    shop["ten_shop"] if shop else "", shop_id,
+                    version_id=version_id)
+                target.destroy()
+                self.refresh()
+                messagebox.showinfo("Đã nhân bản",
+                                    "Đã tạo bản nháp theo phiên bản.")
+            ttk.Button(target, text="Tạo bản nháp", command=confirm).grid(
+                row=3, column=1, sticky="e", padx=8, pady=8)
+
+        btns = ttk.Frame(dialog)
+        btns.pack(fill="x", padx=8, pady=8)
+        ttk.Button(btns, text="Lưu phiên bản mới",
+                   command=save_version).pack(side="left")
+        ttk.Button(btns, text="Nhân bản theo phiên bản đã chọn…",
+                   command=duplicate_with_version).pack(side="left", padx=6)
+        reload_versions()
+
+    def inventory_sync(self):
+        groups = logic.inventory_by_sku(self.db.list_all("products"))
+        dialog = tk.Toplevel(self)
+        dialog.title("Đồng bộ tồn kho thủ công theo SKU")
+        dialog.transient(self.winfo_toplevel())
+        text = tk.Text(dialog, width=96, height=24, wrap="word")
+        text.pack(fill="both", expand=True, padx=8, pady=8)
+        lines = []
+        for group in groups:
+            flag = "⚠ LỆCH TỒN KHO" if group["lech"] else "khớp"
+            lines.append(f"SKU {group['sku']} — {group['ten']} — "
+                         f"tổng {group['tong_ton']} ({flag})")
+            for p in group["shops"]:
+                lines.append(
+                    f"    {p.get('san')} / {p.get('ten_shop')} — "
+                    f"tồn {p.get('ton_kho')} — {p.get('link') or ''}")
+        text.insert("1.0", "\n".join(lines) if lines else
+                    "Chưa có sản phẩm nào có SKU để đối chiếu.")
+        ttk.Label(dialog, text="App chỉ đối chiếu số bạn đã ghi; sửa tồn "
+                               "kho thật trên Seller Centre của từng shop "
+                               "(tab Gian hàng → Mở shop trong app).",
+                  wraplength=640).pack(anchor="w", padx=8, pady=(0, 8))
 
     def duplicate(self):
         row = self.selected_row()
@@ -587,6 +942,30 @@ class FlashTab(CrudTab):
                 "\n".join(warnings) + "\n\nVẫn lưu kế hoạch này?"):
             return ["Đã hủy lưu theo lựa chọn của bạn."]
         return []
+
+    def build_actions(self, buttons):
+        ttk.Button(buttons, text="Nhân bản lịch 7 ngày tới",
+                   command=lambda: self.clone_days(7)).pack(
+                       side="left", padx=6)
+        ttk.Button(buttons, text="Nhân bản lịch 30 ngày tới",
+                   command=lambda: self.clone_days(30)).pack(side="left")
+
+    def clone_days(self, days):
+        row = self.selected_row()
+        if not row:
+            messagebox.showinfo("Chưa chọn",
+                                "Hãy chọn kế hoạch Flash Sale.")
+            return
+        try:
+            created = self.db.clone_flash_sale_days(row["id"], days)
+        except ValueError as exc:
+            messagebox.showwarning("Chưa nhân bản được", str(exc))
+            return
+        self.refresh()
+        messagebox.showinfo(
+            "Đã lập lịch",
+            f"Đã tạo thêm {len(created)} kế hoạch Flash Sale cho "
+            f"{days} ngày tới. Tạo thật trên Seller Centre khi tới giờ.")
 
     def load_row(self, row):
         super().load_row(row)
@@ -965,6 +1344,1257 @@ class ImagesTab(CrudTab):
             messagebox.showinfo("Đã sao chép", "Đã sao chép URL ảnh.")
 
 
+class ImageToolsTab(ttk.Frame):
+    """Chèn khung/nhãn ảnh hàng loạt + tạo ảnh bảng quy đổi kích cỡ."""
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=8)
+        self.app = app
+        self.db = app.db
+        self.image_paths = []
+        self._preview_photo = None
+
+        left = ttk.LabelFrame(self, text="Chèn khung / nhãn cho ảnh sản phẩm",
+                              padding=8)
+        left.pack(side="left", fill="both", expand=True)
+        btns = ttk.Frame(left)
+        btns.pack(fill="x")
+        ttk.Button(btns, text="Chọn ảnh…", command=self.choose_images).pack(
+            side="left")
+        ttk.Button(btns, text="Xóa danh sách",
+                   command=self.clear_images).pack(side="left", padx=6)
+        self.file_list = tk.Listbox(left, height=6, exportselection=False)
+        self.file_list.pack(fill="x", pady=6)
+        self.file_list.bind("<<ListboxSelect>>", self._preview_selected)
+
+        self.vars = {
+            "frame_color": tk.StringVar(value="#ee4d2d"),
+            "thickness": tk.StringVar(value="12"),
+            "label_text": tk.StringVar(value="SALE 50%"),
+            "label_position": tk.StringVar(value="Dưới"),
+            "label_bg": tk.StringVar(value="#ee4d2d"),
+            "label_fg": tk.StringVar(value="#ffffff"),
+            "suffix": tk.StringVar(value="-khung"),
+            "out_dir": tk.StringVar(value=""),
+        }
+        rows = [
+            ("Màu khung", "frame_color", True),
+            ("Độ dày khung (px)", "thickness", False),
+            ("Chữ nhãn (để trống = không nhãn)", "label_text", False),
+            ("Màu nền nhãn", "label_bg", True),
+            ("Màu chữ nhãn", "label_fg", True),
+            ("Hậu tố tên file kết quả", "suffix", False),
+        ]
+        for label, key, is_color in rows:
+            row = ttk.Frame(left)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=label, width=34).pack(side="left")
+            ttk.Entry(row, textvariable=self.vars[key], width=18).pack(
+                side="left")
+            if is_color:
+                ttk.Button(row, text="Chọn màu",
+                           command=lambda k=key: self._pick_color(k)).pack(
+                               side="left", padx=6)
+        row = ttk.Frame(left)
+        row.pack(fill="x", pady=2)
+        ttk.Label(row, text="Vị trí nhãn", width=34).pack(side="left")
+        ttk.Combobox(row, textvariable=self.vars["label_position"],
+                     values=["Dưới", "Trên"], width=16,
+                     state="readonly").pack(side="left")
+        row = ttk.Frame(left)
+        row.pack(fill="x", pady=2)
+        ttk.Label(row, text="Thư mục lưu kết quả", width=34).pack(side="left")
+        ttk.Entry(row, textvariable=self.vars["out_dir"]).pack(
+            side="left", fill="x", expand=True)
+        ttk.Button(row, text="Chọn…", command=self._choose_out_dir).pack(
+            side="left", padx=6)
+        ttk.Button(left, text="Xử lý hàng loạt (giữ nguyên ảnh gốc)",
+                   command=self.process).pack(anchor="w", pady=8)
+        ttk.Label(left, text="Xem trước (ảnh đầu tiên đã chọn):").pack(
+            anchor="w")
+        self.preview_label = ttk.Label(left, text="(chưa chọn ảnh)")
+        self.preview_label.pack(anchor="w", pady=4)
+
+        right = ttk.LabelFrame(self, text="Tạo ảnh bảng quy đổi kích cỡ",
+                               padding=8)
+        right.pack(side="right", fill="both", expand=True, padx=(8, 0))
+        ttk.Label(right, text="Tiêu đề:").pack(anchor="w")
+        self.chart_title = tk.StringVar(value="BẢNG QUY ĐỔI KÍCH CỠ")
+        ttk.Entry(right, textvariable=self.chart_title).pack(
+            fill="x", pady=(2, 6))
+        ttk.Label(right, text="Mỗi dòng một hàng, các cột cách nhau bằng "
+                              "dấu phẩy. Dòng đầu là tiêu đề cột:").pack(
+                                  anchor="w")
+        self.chart_text = tk.Text(right, height=12, wrap="word")
+        self.chart_text.pack(fill="both", expand=True, pady=4)
+        self.chart_text.insert(
+            "1.0",
+            "Size, Cân nặng (kg), Chiều cao (cm), Vòng ngực (cm)\n"
+            "S, 45-52, 150-158, 84\n"
+            "M, 53-60, 159-165, 88\n"
+            "L, 61-68, 166-172, 92\n"
+            "XL, 69-76, 173-178, 96\n")
+        ttk.Button(right, text="Tạo ảnh bảng size (PNG)…",
+                   command=self.make_chart).pack(anchor="w", pady=6)
+        ttk.Label(right, text="Ảnh tạo ra lưu trên máy của bạn để đăng kèm "
+                              "sản phẩm trên sàn.",
+                  wraplength=420).pack(anchor="w")
+
+    def refresh(self):
+        pass
+
+    def _pick_color(self, key):
+        _rgb, hex_color = colorchooser.askcolor(
+            color=self.vars[key].get(), title="Chọn màu")
+        if hex_color:
+            self.vars[key].set(hex_color)
+
+    def _choose_out_dir(self):
+        folder = filedialog.askdirectory(title="Thư mục lưu ảnh kết quả")
+        if folder:
+            self.vars["out_dir"].set(folder)
+
+    def choose_images(self):
+        paths = filedialog.askopenfilenames(
+            title="Chọn ảnh sản phẩm",
+            filetypes=[("Ảnh", "*.jpg *.jpeg *.png *.webp *.bmp"),
+                       ("Tất cả", "*.*")])
+        for path in paths:
+            if path not in self.image_paths:
+                self.image_paths.append(path)
+                self.file_list.insert("end", Path(path).name)
+        if self.image_paths and not self.vars["out_dir"].get():
+            self.vars["out_dir"].set(
+                str(Path(self.image_paths[0]).parent / "anh-da-xu-ly"))
+        self._preview_selected()
+
+    def clear_images(self):
+        self.image_paths = []
+        self.file_list.delete(0, "end")
+        self.preview_label.configure(image="", text="(chưa chọn ảnh)")
+        self._preview_photo = None
+
+    def _style(self):
+        try:
+            thickness = int(self.vars["thickness"].get() or 0)
+        except ValueError:
+            thickness = 12
+        return {
+            "frame_color": image_tools.parse_color(
+                self.vars["frame_color"].get()),
+            "frame_thickness": thickness,
+            "label_text": self.vars["label_text"].get(),
+            "label_position": "top"
+            if self.vars["label_position"].get() == "Trên" else "bottom",
+            "label_bg": image_tools.parse_color(self.vars["label_bg"].get()),
+            "label_fg": image_tools.parse_color(
+                self.vars["label_fg"].get(), (255, 255, 255)),
+        }
+
+    def _preview_selected(self, _event=None):
+        if not self.image_paths:
+            return
+        sel = self.file_list.curselection()
+        path = self.image_paths[sel[0] if sel else 0]
+        try:
+            from PIL import Image, ImageTk
+
+            with Image.open(path) as image:
+                preview = image_tools.apply_frame_and_label(
+                    image, **self._style())
+            preview.thumbnail((300, 300))
+            self._preview_photo = ImageTk.PhotoImage(preview)
+            self.preview_label.configure(image=self._preview_photo, text="")
+        except Exception as exc:  # noqa: BLE001
+            self.preview_label.configure(
+                image="", text=f"Không xem trước được: {exc}")
+
+    def process(self):
+        if not self.image_paths:
+            messagebox.showinfo("Chưa chọn ảnh",
+                                "Hãy chọn các ảnh sản phẩm trước.")
+            return
+        out_dir = self.vars["out_dir"].get().strip()
+        if not out_dir:
+            messagebox.showinfo("Chưa có thư mục lưu",
+                                "Hãy chọn thư mục lưu ảnh kết quả.")
+            return
+        outputs, errors = image_tools.process_image_files_report(
+            self.image_paths, out_dir,
+            suffix=self.vars["suffix"].get().strip() or "-khung",
+            **self._style())
+        message = f"Đã xử lý {len(outputs)} ảnh, lưu tại:\n{out_dir}"
+        if errors:
+            message += "\n\nFile lỗi:\n" + "\n".join(errors)
+        messagebox.showinfo("Xong", message)
+
+    def make_chart(self):
+        rows = image_tools.parse_size_rows(
+            self.chart_text.get("1.0", "end-1c"))
+        if len(rows) < 2:
+            messagebox.showwarning(
+                "Chưa đủ dữ liệu",
+                "Hãy nhập dòng tiêu đề và ít nhất một dòng size.")
+            return
+        path = filedialog.asksaveasfilename(
+            title="Lưu ảnh bảng size", defaultextension=".png",
+            filetypes=[("PNG", "*.png")], initialfile="bang-size.png")
+        if not path:
+            return
+        try:
+            image_tools.save_size_chart(
+                rows, path, title=self.chart_title.get().strip()
+                or "BẢNG QUY ĐỔI KÍCH CỠ")
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Không tạo được ảnh", str(exc))
+            return
+        messagebox.showinfo("Đã tạo", f"Đã tạo ảnh bảng size:\n{path}")
+
+
+class PrintFilesTab(ttk.Frame):
+    """Quản lý file in đơn: liệt kê PDF trong thư mục, mở/in hàng loạt."""
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=8)
+        self.app = app
+        self.db = app.db
+        self.pdf_paths = []
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(0, 8))
+        ttk.Label(bar, text="Thư mục file in (PDF):").pack(side="left")
+        self.folder_var = tk.StringVar(value="")
+        ttk.Entry(bar, textvariable=self.folder_var).pack(
+            side="left", fill="x", expand=True, padx=6)
+        ttk.Button(bar, text="Chọn thư mục…",
+                   command=self.choose_folder).pack(side="left")
+        ttk.Button(bar, text="Làm mới", command=self.refresh).pack(
+            side="left", padx=6)
+        self.tree = ttk.Treeview(
+            self, columns=("ten", "kich_thuoc", "sua_luc"),
+            show="headings", selectmode="extended")
+        for key, title, width in [("ten", "Tên file PDF", 520),
+                                  ("kich_thuoc", "Dung lượng", 120),
+                                  ("sua_luc", "Sửa lúc", 160)]:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width)
+        self.tree.pack(fill="both", expand=True)
+        btns = ttk.Frame(self)
+        btns.pack(fill="x", pady=8)
+        ttk.Button(btns, text="Mở file đã chọn",
+                   command=self.open_selected).pack(side="left")
+        ttk.Button(btns, text="In file đã chọn",
+                   command=lambda: self.print_files(selected_only=True)).pack(
+                       side="left", padx=6)
+        ttk.Button(btns, text="In tất cả trong thư mục",
+                   command=lambda: self.print_files(
+                       selected_only=False)).pack(side="left")
+        if self._pdf_lib() is not None:
+            ttk.Button(btns, text="Gộp PDF đã chọn…",
+                       command=self.merge_selected).pack(side="left", padx=6)
+        ttk.Label(self, text="Giữ Ctrl để chọn nhiều file. In dùng máy in "
+                             "mặc định của Windows; nếu máy chưa cài phần "
+                             "mềm đọc PDF, app sẽ báo để bạn mở file in "
+                             "thủ công.",
+                  wraplength=1000).pack(anchor="w")
+
+    @staticmethod
+    def _pdf_lib():
+        for name in ("pypdf", "PyPDF2"):
+            try:
+                __import__(name)
+                return name
+            except Exception:
+                continue
+        return None
+
+    def choose_folder(self):
+        folder = filedialog.askdirectory(title="Thư mục chứa file in PDF")
+        if folder:
+            self.folder_var.set(folder)
+            self.refresh()
+
+    def refresh(self):
+        self.tree.delete(*self.tree.get_children())
+        self.pdf_paths = []
+        folder = self.folder_var.get().strip()
+        if not folder or not Path(folder).is_dir():
+            return
+        files = sorted(Path(folder).glob("*.pdf"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+        files += sorted(Path(folder).glob("*.PDF"),
+                        key=lambda p: p.stat().st_mtime, reverse=True)
+        seen = set()
+        for path in files:
+            if str(path) in seen:
+                continue
+            seen.add(str(path))
+            stat = path.stat()
+            self.pdf_paths.append(str(path))
+            self.tree.insert(
+                "", "end", iid=str(len(self.pdf_paths) - 1),
+                values=(path.name,
+                        f"{stat.st_size / 1024:.0f} KB",
+                        datetime.fromtimestamp(
+                            stat.st_mtime).strftime("%d/%m/%Y %H:%M")))
+
+    def _selected_paths(self):
+        return [self.pdf_paths[int(iid)] for iid in self.tree.selection()]
+
+    def open_selected(self):
+        paths = self._selected_paths()
+        if not paths:
+            messagebox.showinfo("Chưa chọn file",
+                                "Hãy chọn file PDF cần mở.")
+            return
+        for path in paths:
+            self._open_file(path)
+
+    @staticmethod
+    def _open_file(path):
+        if sys.platform.startswith("win"):
+            os.startfile(path)  # noqa: S606 - mở file của người dùng
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", path])
+        else:
+            subprocess.Popen(["xdg-open", path])
+
+    def print_files(self, selected_only=True):
+        paths = self._selected_paths() if selected_only else self.pdf_paths
+        if not paths:
+            messagebox.showinfo(
+                "Chưa có file",
+                "Hãy chọn thư mục/file PDF cần in trước.")
+            return
+        if not sys.platform.startswith("win"):
+            messagebox.showinfo(
+                "In thủ công",
+                "In trực tiếp chỉ hỗ trợ trên Windows. App sẽ mở file "
+                "để bạn in bằng Ctrl+P.")
+            for path in paths:
+                self._open_file(path)
+            return
+        failed = []
+        for path in paths:
+            try:
+                os.startfile(path, "print")  # noqa: S606
+            except OSError as exc:
+                failed.append(f"{Path(path).name}: {exc}")
+        if failed:
+            messagebox.showwarning(
+                "Một số file chưa in được",
+                "Máy có thể chưa cài phần mềm đọc PDF/máy in mặc định.\n"
+                + "\n".join(failed)
+                + "\nHãy mở file và in thủ công bằng Ctrl+P.")
+        else:
+            messagebox.showinfo(
+                "Đã gửi lệnh in",
+                f"Đã gửi {len(paths)} file tới máy in mặc định.")
+
+    def merge_selected(self):
+        paths = self._selected_paths()
+        if len(paths) < 2:
+            messagebox.showinfo("Chưa đủ file",
+                                "Hãy chọn ít nhất 2 file PDF để gộp.")
+            return
+        dest = filedialog.asksaveasfilename(
+            title="Lưu PDF đã gộp", defaultextension=".pdf",
+            filetypes=[("PDF", "*.pdf")], initialfile="don-da-gop.pdf")
+        if not dest:
+            return
+        lib = self._pdf_lib()
+        module = __import__(lib)
+        writer = module.PdfWriter()
+        for path in paths:
+            reader = module.PdfReader(path)
+            for page in reader.pages:
+                writer.add_page(page)
+        with open(dest, "wb") as fh:
+            writer.write(fh)
+        messagebox.showinfo("Đã gộp", f"Đã gộp {len(paths)} file:\n{dest}")
+
+
+class TasksTab(ttk.Frame):
+    """Trung tâm việc cần làm gom từ dữ liệu đã ghi (không quét sàn)."""
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=8)
+        self.app = app
+        self.db = app.db
+        self.tasks = []
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(0, 8))
+        ttk.Button(bar, text="Làm mới", command=self.refresh).pack(
+            side="left")
+        ttk.Button(bar, text="Mở shop của việc đã chọn",
+                   command=self.open_task_shop).pack(side="left", padx=6)
+        ttk.Label(bar, text="Việc tới hạn đẩy/Flash Sale/khuyến mãi, đơn "
+                            "chờ xử lý, tồn kho thấp — bấm là mở đúng "
+                            "shop để bạn xác nhận.").pack(side="left")
+        self.tree = ttk.Treeview(
+            self, columns=("loai", "shop", "noi_dung"),
+            show="headings", selectmode="browse")
+        for key, title, width in [("loai", "Loại việc", 160),
+                                  ("shop", "Sàn / Shop", 220),
+                                  ("noi_dung", "Nội dung", 560)]:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width)
+        self.tree.pack(fill="both", expand=True)
+        self.refresh()
+
+    def refresh(self):
+        self.tasks = self.db.task_list()
+        allowed = self.app.allowed_shop_ids()
+        if allowed is not None:
+            self.tasks = [t for t in self.tasks
+                          if t.get("shop_id") in allowed
+                          or t.get("shop_id") is None]
+        self.tree.delete(*self.tree.get_children())
+        for idx, task in enumerate(self.tasks):
+            self.tree.insert(
+                "", "end", iid=str(idx),
+                values=(task["loai"],
+                        f"{task.get('san', '')} / {task.get('ten_shop', '')}",
+                        task["noi_dung"]))
+
+    def open_task_shop(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("Chưa chọn việc",
+                                "Hãy chọn một việc trong danh sách.")
+            return
+        task = self.tasks[int(sel[0])]
+        shop = self.db.get("shops", task["shop_id"]) \
+            if task.get("shop_id") else None
+        if shop:
+            self.app.open_shop_window(shop)
+        else:
+            messagebox.showinfo(
+                "Chưa gắn shop",
+                "Việc này chưa gắn shop cụ thể — vào tab tương ứng "
+                "(Đẩy sản phẩm/Flash Sale/Đơn hàng) để xử lý.")
+
+
+class PromotionsTab(CrudTab):
+    table = "promotions"
+    columns = [("loai", "Loại", 150), ("ten", "Tên chương trình", 220),
+               ("ma", "Mã", 110), ("muc_giam", "Mức giảm", 130),
+               ("ten_shop", "Shop", 150), ("bat_dau", "Bắt đầu", 140),
+               ("trang_thai", "Trạng thái", 110)]
+    fields = [
+        ("loai", "Loại", "combo", logic.PROMOTION_TYPES),
+        ("ten", "Tên chương trình *", "entry", None),
+        ("ma", "Mã voucher", "entry", None),
+        ("muc_giam", "Mức giảm", "entry", None),
+        ("dieu_kien", "Điều kiện", "text", None),
+        ("shop_label", "Shop", "combo", ["(chưa gắn shop)"]),
+        ("bat_dau", "Bắt đầu", "entry", None),
+        ("ket_thuc", "Kết thúc", "entry", None),
+        ("trang_thai", "Trạng thái", "combo", logic.PROMOTION_STATUSES),
+        ("ghi_chu", "Ghi chú", "text", None),
+    ]
+
+    def refresh(self):
+        super().refresh()
+        shops = self.db.list_all("shops", "id ASC")
+        labels = ["(chưa gắn shop)"] + [
+            f"{s['id']} - {s['ten_shop']} ({s['san']})" for s in shops]
+        for child in self.form.winfo_children():
+            if isinstance(child, ttk.Combobox) and \
+                    str(child.cget("textvariable")) == \
+                    str(self.vars["shop_label"]):
+                child.configure(values=labels)
+
+    def display_row(self, row):
+        values = super().display_row(row)
+        values[5] = logic.format_datetime(row.get("bat_dau"))
+        return values
+
+    def load_row(self, row):
+        super().load_row(row)
+        if row.get("shop_id"):
+            shop = self.db.get("shops", row["shop_id"])
+            if shop:
+                self.vars["shop_label"].set(
+                    f"{shop['id']} - {shop['ten_shop']} ({shop['san']})")
+        self.vars["bat_dau"].set((row.get("bat_dau") or "")[:16])
+        self.vars["ket_thuc"].set((row.get("ket_thuc") or "")[:16])
+
+    def collect(self):
+        data = super().collect()
+        label = data.pop("shop_label", "")
+        shop_id, shop_name, platform = None, "", "Shopee"
+        if " - " in label:
+            shop_id = int(label.split(" - ")[0])
+            shop = self.db.get("shops", shop_id)
+            if shop:
+                shop_name, platform = shop["ten_shop"], shop["san"]
+        data.update({"shop_id": shop_id, "ten_shop": shop_name,
+                     "san": platform})
+        for key in ("bat_dau", "ket_thuc"):
+            data[key] = logic.to_iso(data[key]) if data[key] else ""
+        return data
+
+    def validate(self, data):
+        return [] if data["ten"] else ["Hãy nhập tên chương trình."]
+
+    def build_actions(self, buttons):
+        ttk.Button(buttons, text="Mở shop để tạo khuyến mãi thật",
+                   command=self.open_shop).pack(side="left", padx=6)
+        ttk.Label(buttons, text="App lập kế hoạch/nhắc việc; tạo voucher/"
+                                "combo thật trên Seller Centre.").pack(
+                                    side="left")
+
+    def open_shop(self):
+        row = self.selected_row()
+        shop = self.db.get("shops", row["shop_id"]) \
+            if row and row.get("shop_id") else None
+        if shop:
+            self.app.open_shop_window(shop)
+        else:
+            messagebox.showinfo("Chưa gắn shop",
+                                "Hãy gắn shop cho chương trình trước.")
+
+
+class RemarketingTab(ttk.Frame):
+    """Chăm sóc khách cũ an toàn: gửi tay từng người, không hàng loạt."""
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=8)
+        self.app = app
+        self.db = app.db
+        self.customers = []
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(0, 8))
+        ttk.Label(bar, text="Shop (lần mua gần nhất):").pack(side="left")
+        self.shop_var = tk.StringVar(value="")
+        ttk.Entry(bar, textvariable=self.shop_var, width=22).pack(
+            side="left", padx=4)
+        ttk.Label(bar, text="Chưa mua lại từ (ngày):").pack(side="left")
+        self.days_var = tk.StringVar(value="30")
+        ttk.Entry(bar, textvariable=self.days_var, width=8).pack(
+            side="left", padx=4)
+        ttk.Button(bar, text="Lọc khách cũ", command=self.refresh).pack(
+            side="left")
+        self.tree = ttk.Treeview(
+            self, columns=("ten", "sdt", "lan_mua", "so_ngay", "lien_he"),
+            show="headings", selectmode="browse", height=9)
+        for key, title, width in [("ten", "Khách", 180), ("sdt", "SĐT", 120),
+                                  ("lan_mua", "Mua gần nhất", 150),
+                                  ("so_ngay", "Số ngày", 80),
+                                  ("lien_he", "Đã liên hệ lúc", 150)]:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width)
+        self.tree.pack(fill="x")
+        ttk.Label(self, text="Nội dung tin (biến {ten_khach} {ten_shop}):"
+                  ).pack(anchor="w", pady=(8, 2))
+        self.text = tk.Text(self, height=4, wrap="word")
+        self.text.pack(fill="x")
+        self.text.insert(
+            "1.0", "Dạ {ten_shop} gửi {ten_khach} ưu đãi riêng cho khách "
+                   "cũ. {ten_khach} ghé shop xem thêm sản phẩm mới nhé.")
+        btns = ttk.Frame(self)
+        btns.pack(fill="x", pady=8)
+        ttk.Button(btns, text="Sao chép tin cho khách đã chọn",
+                   command=self.copy_message).pack(side="left")
+        ttk.Button(btns, text="Mở shop để nhắn tay",
+                   command=self.open_shop).pack(side="left", padx=6)
+        ttk.Button(btns, text="Đánh dấu đã liên hệ",
+                   command=self.mark_contacted).pack(side="left")
+        ttk.Label(self, text="Gửi tay từng khách trên trang chat của sàn/"
+                             "Zalo — app không gửi hàng loạt tự động.",
+                  wraplength=900).pack(anchor="w")
+        self.refresh()
+
+    def refresh(self):
+        try:
+            days = int(self.days_var.get() or 0)
+        except ValueError:
+            days = 0
+        self.customers = self.db.remarketing_customers(
+            shop_name=self.shop_var.get().strip(), min_days_since=days)
+        self.tree.delete(*self.tree.get_children())
+        for idx, c in enumerate(self.customers):
+            self.tree.insert(
+                "", "end", iid=str(idx),
+                values=(c["ten_khach"], c.get("sdt", ""),
+                        logic.format_datetime(c.get("lan_mua_gan_nhat")),
+                        c.get("so_ngay_tu_lan_mua")
+                        if c.get("so_ngay_tu_lan_mua") is not None else "—",
+                        logic.format_datetime(c.get("da_lien_he_luc"))))
+
+    def _selected(self):
+        sel = self.tree.selection()
+        return self.customers[int(sel[0])] if sel else None
+
+    def copy_message(self):
+        customer = self._selected()
+        if not customer:
+            messagebox.showinfo("Chưa chọn khách",
+                                "Hãy chọn một khách trong danh sách.")
+            return
+        filled = logic.fill_template(
+            self.text.get("1.0", "end-1c").strip(),
+            ten_khach=customer["ten_khach"],
+            ten_shop=customer.get("shop_lan_mua") or "shop")
+        self.clipboard_clear()
+        self.clipboard_append(filled)
+        messagebox.showinfo("Đã sao chép",
+                            "Dán vào khung chat để gửi tay cho khách này.")
+
+    def open_shop(self):
+        customer = self._selected()
+        shop = None
+        if customer and customer.get("shop_lan_mua"):
+            for candidate in self.db.list_all("shops"):
+                if candidate["ten_shop"] == customer["shop_lan_mua"]:
+                    shop = candidate
+                    break
+        if shop:
+            self.app.open_shop_window(shop)
+        else:
+            open_url(logic.SELLER_CENTRE_URLS["Zalo"])
+
+    def mark_contacted(self):
+        customer = self._selected()
+        if not customer:
+            messagebox.showinfo("Chưa chọn khách",
+                                "Hãy chọn một khách trong danh sách.")
+            return
+        self.db.mark_remarketing_contacted(
+            customer["id"], customer["ten_khach"],
+            ten_shop=customer.get("shop_lan_mua", ""))
+        self.refresh()
+
+
+class StaffTab(ttk.Frame):
+    """Tài khoản nhân viên cục bộ + gán shop (PIN lưu dạng hash)."""
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=8)
+        self.app = app
+        self.db = app.db
+        ttk.Label(self, text="Phân quyền nhân viên trong app (cục bộ). "
+                             "Nhân viên chỉ thấy shop được gán, không vào "
+                             "được Sao lưu/Nhân viên. Không chia sẻ mật "
+                             "khẩu sàn — mỗi người tự đăng nhập trong cửa "
+                             "sổ shop được gán.",
+                  wraplength=980).pack(anchor="w", pady=(0, 8))
+        self.tree = ttk.Treeview(
+            self, columns=("ten", "vai_tro", "shops", "trang_thai"),
+            show="headings", height=8)
+        for key, title, width in [("ten", "Tên", 200),
+                                  ("vai_tro", "Vai trò", 130),
+                                  ("shops", "Shop được gán", 420),
+                                  ("trang_thai", "Trạng thái", 130)]:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width)
+        self.tree.pack(fill="x")
+        self.name_var = tk.StringVar()
+        self.role_var = tk.StringVar(value="Nhân viên")
+        self.pin_var = tk.StringVar()
+        for label, var, show in [("Tên *", self.name_var, ""),
+                                 ("Mã PIN *", self.pin_var, "•")]:
+            row = ttk.Frame(self)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=label, width=16).pack(side="left")
+            ttk.Entry(row, textvariable=var, show=show, width=30).pack(
+                side="left")
+        row = ttk.Frame(self)
+        row.pack(fill="x", pady=2)
+        ttk.Label(row, text="Vai trò", width=16).pack(side="left")
+        ttk.Combobox(row, textvariable=self.role_var,
+                     values=logic.STAFF_ROLES, width=28,
+                     state="readonly").pack(side="left")
+        ttk.Label(self, text="Shop được gán (giữ Ctrl chọn nhiều; chủ shop "
+                             "thấy tất cả):").pack(anchor="w", pady=(6, 2))
+        self.shop_list = tk.Listbox(self, selectmode="multiple", height=6,
+                                    exportselection=False)
+        self.shop_list.pack(fill="x")
+        btns = ttk.Frame(self)
+        btns.pack(fill="x", pady=8)
+        ttk.Button(btns, text="Tạo tài khoản", command=self.create).pack(
+            side="left")
+        ttk.Button(btns, text="Xóa tài khoản đã chọn",
+                   command=self.delete).pack(side="left", padx=6)
+        ttk.Button(btns, text="Đăng nhập / đổi người dùng…",
+                   command=lambda: self.app.login_dialog()).pack(side="left")
+        self.refresh()
+
+    def refresh(self):
+        self.tree.delete(*self.tree.get_children())
+        shops = {s["id"]: s["ten_shop"]
+                 for s in self.db.list_all("shops")}
+        for staff in self.db.list_all("staff", "id ASC"):
+            assigned = ", ".join(
+                shops.get(sid, str(sid))
+                for sid in self.db.staff_shop_ids(staff["id"]))
+            self.tree.insert(
+                "", "end", iid=str(staff["id"]),
+                values=(staff["ten"], staff["vai_tro"],
+                        assigned or "(tất cả)" if staff["vai_tro"]
+                        == "Chủ shop" else assigned,
+                        staff["trang_thai"]))
+        self.shops = self.db.list_all("shops", "id ASC")
+        self.shop_list.delete(0, "end")
+        for shop in self.shops:
+            self.shop_list.insert(
+                "end", f"{shop['id']} - {shop['ten_shop']} ({shop['san']})")
+
+    def create(self):
+        name = self.name_var.get().strip()
+        pin = self.pin_var.get().strip()
+        if not name or not pin:
+            messagebox.showwarning("Thiếu thông tin",
+                                   "Hãy nhập tên và mã PIN.")
+            return
+        shop_ids = [self.shops[i]["id"]
+                    for i in self.shop_list.curselection()]
+        try:
+            self.db.create_staff(name, self.role_var.get(), pin, shop_ids)
+        except ValueError as exc:
+            messagebox.showwarning("Chưa tạo được", str(exc))
+            return
+        self.pin_var.set("")
+        self.refresh()
+        messagebox.showinfo("Đã tạo", f"Đã tạo tài khoản '{name}'.")
+
+    def delete(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("Chưa chọn", "Hãy chọn tài khoản cần xóa.")
+            return
+        if messagebox.askyesno("Xóa tài khoản?",
+                               "Xóa tài khoản nhân viên đã chọn?"):
+            staff_id = int(sel[0])
+            self.db.set_staff_shops(staff_id, [])
+            self.db.delete("staff", staff_id)
+            self.refresh()
+
+
+class ReportTab(ttk.Frame):
+    """Báo cáo doanh thu từ đơn đã ghi + biểu đồ cột Canvas."""
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=8)
+        self.app = app
+        self.db = app.db
+        self.report_rows = []
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(0, 8))
+        ttk.Label(bar, text="Gom theo:").pack(side="left")
+        self.group_var = tk.StringVar(value="Ngày")
+        ttk.Combobox(bar, textvariable=self.group_var,
+                     values=["Ngày", "Shop", "Sàn"], width=12,
+                     state="readonly").pack(side="left", padx=4)
+        ttk.Button(bar, text="Xem báo cáo", command=self.refresh).pack(
+            side="left")
+        ttk.Button(bar, text="Xuất CSV báo cáo",
+                   command=self.export_csv).pack(side="left", padx=6)
+        self.tree = ttk.Treeview(
+            self, columns=("nhom", "so_don", "doanh_thu"),
+            show="headings", height=9)
+        for key, title, width in [("nhom", "Nhóm", 260),
+                                  ("so_don", "Số đơn", 100),
+                                  ("doanh_thu", "Doanh thu", 180)]:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width)
+        self.tree.pack(fill="x")
+        self.canvas = tk.Canvas(self, height=220, bg="white")
+        self.canvas.pack(fill="both", expand=True, pady=8)
+        ttk.Label(self, text="Sản phẩm bán chạy (theo đơn đã ghi):",
+                  font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        self.top_text = tk.Text(self, height=6, wrap="word")
+        self.top_text.pack(fill="x")
+        self.refresh()
+
+    def refresh(self):
+        group = {"Ngày": "ngay", "Shop": "shop", "Sàn": "san"}[
+            self.group_var.get()]
+        orders = self.db.list_all("orders")
+        self.report_rows = logic.revenue_report(orders, group)
+        self.tree.delete(*self.tree.get_children())
+        for row in self.report_rows:
+            self.tree.insert(
+                "", "end",
+                values=(row["nhom"], row["so_don"],
+                        logic.format_money(row["doanh_thu"])))
+        self._draw_chart()
+        top = logic.top_products(orders)
+        self.top_text.delete("1.0", "end")
+        self.top_text.insert(
+            "1.0", "\n".join(
+                f"{i + 1}. {t['san_pham']} — {t['so_don']} đơn — "
+                f"{logic.format_money(t['doanh_thu'])}"
+                for i, t in enumerate(top))
+            or "Chưa có đơn nào được ghi.")
+
+    def _draw_chart(self):
+        self.canvas.delete("all")
+        rows = self.report_rows[-14:]
+        if not rows:
+            self.canvas.create_text(
+                20, 20, anchor="nw",
+                text="Chưa có doanh thu để vẽ biểu đồ.")
+            return
+        width = max(self.canvas.winfo_width(), 640)
+        height = 220
+        max_value = max(r["doanh_thu"] for r in rows) or 1
+        slot = (width - 40) / len(rows)
+        for idx, row in enumerate(rows):
+            bar_h = (height - 60) * row["doanh_thu"] / max_value
+            x0 = 20 + idx * slot + 4
+            x1 = 20 + (idx + 1) * slot - 4
+            self.canvas.create_rectangle(
+                x0, height - 36 - bar_h, x1, height - 36,
+                fill="#ee4d2d", outline="")
+            self.canvas.create_text(
+                (x0 + x1) / 2, height - 30, anchor="n",
+                text=str(row["nhom"])[-10:], font=("Segoe UI", 8))
+            self.canvas.create_text(
+                (x0 + x1) / 2, height - 42 - bar_h, anchor="s",
+                text=logic.format_money(row["doanh_thu"]),
+                font=("Segoe UI", 8))
+
+    def export_csv(self):
+        path = filedialog.asksaveasfilename(
+            title="Xuất báo cáo CSV", defaultextension=".csv",
+            filetypes=[("CSV", "*.csv")], initialfile="bao-cao.csv")
+        if path:
+            Path(path).write_text(
+                "\ufeff" + logic.report_csv(self.report_rows),
+                encoding="utf-8")
+            messagebox.showinfo("Đã xuất", f"Đã xuất báo cáo:\n{path}")
+
+
+class TranslateTab(ttk.Frame):
+    """Hỗ trợ quét & dịch khi order hàng: mở công cụ dịch chính thức."""
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=12)
+        self.app = app
+        self.db = app.db
+        ttk.Label(self, text="Dán văn bản tiếng Trung/Anh cần dịch:",
+                  font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        self.text = tk.Text(self, height=8, wrap="word")
+        self.text.pack(fill="both", expand=True, pady=8)
+        btns = ttk.Frame(self)
+        btns.pack(fill="x")
+        ttk.Button(btns, text="Dịch Trung → Việt (Google Translate)",
+                   command=lambda: self._translate("zh-CN")).pack(
+                       side="left")
+        ttk.Button(btns, text="Dịch Anh → Việt",
+                   command=lambda: self._translate("en")).pack(
+                       side="left", padx=6)
+        ttk.Button(btns, text="Dịch ảnh chứa chữ (Google Translate ảnh)",
+                   command=lambda: open_url(
+                       logic.GOOGLE_TRANSLATE_IMAGE_URL)).pack(side="left")
+        ttk.Button(btns, text="Quét ảnh bằng Google Lens",
+                   command=lambda: open_url(logic.GOOGLE_LENS_URL)).pack(
+                       side="left", padx=6)
+        ttk.Label(self, text="App không tự OCR và không gửi ảnh/văn bản "
+                             "đi đâu — chỉ khi bạn bấm nút, trình duyệt "
+                             "mở công cụ dịch của Google với văn bản đã "
+                             "điền sẵn để bạn kiểm tra và gửi.",
+                  wraplength=900).pack(anchor="w", pady=12)
+
+    def refresh(self):
+        pass
+
+    def _translate(self, source):
+        text = self.text.get("1.0", "end-1c").strip()
+        if not text:
+            messagebox.showinfo("Chưa có văn bản",
+                                "Hãy dán văn bản cần dịch trước.")
+            return
+        open_url(logic.translate_url(text, source=source))
+
+
+class CopyProductsTab(ttk.Frame):
+    """Màn hình Sao chép sản phẩm: 3 thẻ + bảng chọn hàng loạt.
+
+    Chỉ sao chép sản phẩm của chính người dùng trong kho/shop của họ,
+    hoặc tạo bản nháp từ link để tự bổ sung — không cào trang, ảnh hay
+    mô tả của shop khác.
+    """
+
+    def __init__(self, master, app):
+        super().__init__(master, padding=8)
+        self.app = app
+        self.db = app.db
+        self.checked = set()
+        self.products = []
+
+        cards = ttk.Frame(self)
+        cards.pack(fill="x", pady=(0, 8))
+        card_defs = [
+            ("Sao chép qua link",
+             "Dán link sản phẩm của bạn, app nhận diện sàn + mã và tạo "
+             "bản nháp để bổ sung.", self.copy_by_link),
+            ("Sao chép qua shop",
+             "Nhân bản sản phẩm từ shop của bạn sang shop/sàn khác "
+             "thành bản nháp.", self.copy_by_shop),
+            ("Quản lý phiên bản",
+             "Nhiều phiên bản tên/mô tả/giá/ảnh cho cùng sản phẩm, dùng "
+             "cho các shop khác nhau.", self.manage_versions),
+        ]
+        for title, desc, cmd in card_defs:
+            card = ttk.LabelFrame(cards, text=title, padding=10)
+            card.pack(side="left", fill="both", expand=True, padx=4)
+            ttk.Label(card, text=desc, wraplength=300).pack(anchor="w")
+            ttk.Button(card, text=title + "…", command=cmd).pack(
+                anchor="w", pady=(8, 0))
+
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(0, 6))
+        self.count_var = tk.StringVar(value="Tất cả 0 sp · 0 đã chọn")
+        ttk.Label(bar, textvariable=self.count_var,
+                  font=("Segoe UI", 10, "bold")).pack(side="left")
+        ttk.Label(bar, text="  Tìm theo tên sản phẩm:").pack(side="left")
+        self.search_var = tk.StringVar()
+        entry = ttk.Entry(bar, textvariable=self.search_var, width=30)
+        entry.pack(side="left", padx=4)
+        entry.bind("<Return>", lambda _e: self.refresh())
+        ttk.Button(bar, text="Tìm", command=self.refresh).pack(side="left")
+        ttk.Button(bar, text="Chọn tất cả", command=self.check_all).pack(
+            side="left", padx=6)
+        ttk.Button(bar, text="Bỏ chọn", command=self.uncheck_all).pack(
+            side="left")
+        ttk.Button(bar, text="Xóa đã chọn", command=self.delete_checked
+                   ).pack(side="left", padx=6)
+        ttk.Button(bar, text="Nhân bản đã chọn…",
+                   command=self.duplicate_checked).pack(side="left")
+        ttk.Button(bar, text="Xuất CSV/Excel đã chọn…",
+                   command=self.export_checked).pack(side="left", padx=6)
+
+        self.tree = ttk.Treeview(
+            self, columns=("chon", "stt", "ten", "nganh", "gia_kho",
+                           "mo_ta", "hanh_dong"),
+            show="headings", selectmode="browse")
+        for key, title, width in [
+                ("chon", "☑", 36), ("stt", "#", 40), ("ten", "Tên", 250),
+                ("nganh", "Ngành hàng, Ảnh, Video, Sizechart", 300),
+                ("gia_kho", "Giá & Kho", 140), ("mo_ta", "Mô tả", 220),
+                ("hanh_dong", "Hành động", 90)]:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width,
+                             anchor="center" if key in ("chon", "stt")
+                             else "w")
+        scroll = ttk.Scrollbar(self, orient="vertical",
+                               command=self.tree.yview)
+        hscroll = ttk.Scrollbar(self, orient="horizontal",
+                                command=self.tree.xview)
+        self.tree.configure(yscrollcommand=scroll.set,
+                            xscrollcommand=hscroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        hscroll.pack(side="bottom", fill="x")
+        self.tree.bind("<Button-1>", self._on_click)
+        self.tree.bind("<Double-1>", lambda _e: self.edit_selected())
+        self.refresh()
+
+    # ----- bảng -----
+    def refresh(self):
+        keyword = self.search_var.get().strip()
+        self.products = self.db.search_products(keyword)
+        allowed = self.app.allowed_shop_ids()
+        if allowed is not None:
+            self.products = [p for p in self.products
+                             if p.get("shop_id") in allowed
+                             or p.get("shop_id") is None]
+        self.checked &= {p["id"] for p in self.products}
+        self.tree.delete(*self.tree.get_children())
+        for idx, p in enumerate(self.products, start=1):
+            media = " · ".join(x for x in [
+                p.get("nganh_hang") or "",
+                "Ảnh: " + p["anh_url"] if p.get("anh_url") else "",
+                "Video: " + p["video_url"] if p.get("video_url") else "",
+                "Sizechart: " + p["sizechart"] if p.get("sizechart")
+                else ""] if x)
+            self.tree.insert(
+                "", "end", iid=str(p["id"]),
+                values=("☑" if p["id"] in self.checked else "☐", idx,
+                        f"{p.get('ten', '')} ({p.get('san', '')}"
+                        f"{' / ' + p['ten_shop'] if p.get('ten_shop') else ''})",
+                        media,
+                        f"{logic.format_money(p.get('gia'))} · "
+                        f"kho {p.get('ton_kho', 0)}",
+                        p.get("ghi_chu", ""), "Sửa"))
+        self.count_var.set(
+            f"Tất cả {len(self.products)} sp · {len(self.checked)} đã chọn")
+
+    def _on_click(self, event):
+        if self.tree.identify_column(event.x) != "#1":
+            return
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        product_id = int(iid)
+        if product_id in self.checked:
+            self.checked.discard(product_id)
+        else:
+            self.checked.add(product_id)
+        self.refresh()
+        if self.tree.exists(iid):
+            self.tree.selection_set(iid)
+
+    def check_all(self):
+        self.checked = {p["id"] for p in self.products}
+        self.refresh()
+
+    def uncheck_all(self):
+        self.checked = set()
+        self.refresh()
+
+    def _selected_product(self):
+        sel = self.tree.selection()
+        return self.db.get("products", int(sel[0])) if sel else None
+
+    def delete_checked(self):
+        if self.app.is_staff():
+            messagebox.showwarning(
+                "Không có quyền",
+                "Tài khoản nhân viên không được xóa dữ liệu.")
+            return
+        if not self.checked:
+            messagebox.showinfo("Chưa chọn",
+                                "Hãy tích chọn sản phẩm cần xóa.")
+            return
+        if messagebox.askyesno(
+                "Xóa sản phẩm?",
+                f"Xóa {len(self.checked)} sản phẩm đã chọn?"):
+            for product_id in list(self.checked):
+                self.db.delete("products", product_id)
+            self.checked = set()
+            self.refresh()
+            self.app.refresh_dashboard()
+
+    def duplicate_checked(self):
+        if not self.checked:
+            messagebox.showinfo(
+                "Chưa chọn", "Hãy tích chọn sản phẩm cần nhân bản.")
+            return
+        products_tab = self.app.tabs["Kho sản phẩm"]
+        dialog, platform_var, shop_var = \
+            products_tab._target_shop_dialog("Nhân bản đã chọn")
+
+        def confirm():
+            shop_id = products_tab._parse_shop_label(shop_var.get())
+            shop = self.db.get("shops", shop_id) if shop_id else None
+            created = self.db.bulk_duplicate_products(
+                sorted(self.checked), platform_var.get(),
+                shop["ten_shop"] if shop else "", shop_id)
+            dialog.destroy()
+            self.refresh()
+            self.app.refresh_dashboard()
+            messagebox.showinfo("Đã nhân bản",
+                                f"Đã tạo {len(created)} bản nháp.")
+        ttk.Button(dialog, text="Tạo bản nháp", command=confirm).grid(
+            row=3, column=1, sticky="e", padx=8, pady=8)
+
+    def export_checked(self):
+        products = [self.db.get("products", pid)
+                    for pid in sorted(self.checked)] or self.products
+        if not products:
+            messagebox.showinfo("Chưa có sản phẩm",
+                                "Kho chưa có sản phẩm để xuất.")
+            return
+        path = filedialog.asksaveasfilename(
+            title="Xuất sản phẩm CSV (mở bằng Excel)",
+            defaultextension=".csv", filetypes=[("CSV", "*.csv")],
+            initialfile="san-pham-da-chon.csv")
+        if path:
+            Path(path).write_text(
+                "\ufeff" + logic.products_to_csv(products),
+                encoding="utf-8")
+            messagebox.showinfo(
+                "Đã xuất", f"Đã xuất {len(products)} sản phẩm:\n{path}")
+
+    def edit_selected(self):
+        product = self._selected_product()
+        if not product:
+            messagebox.showinfo("Chưa chọn sản phẩm",
+                                "Hãy chọn một dòng để sửa.")
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title(f"Sửa sản phẩm — {product['ten']}")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        fields = [("Tên", "ten"), ("Ngành hàng", "nganh_hang"),
+                  ("URL ảnh", "anh_url"), ("Link video", "video_url"),
+                  ("Sizechart", "sizechart"), ("Giá (đ)", "gia"),
+                  ("Tồn kho", "ton_kho"), ("Mô tả", "ghi_chu")]
+        vars_ = {}
+        for label, key in fields:
+            row = ttk.Frame(dialog)
+            row.pack(fill="x", padx=10, pady=3)
+            ttk.Label(row, text=label, width=16).pack(side="left")
+            var = tk.StringVar(value=str(product.get(key) or ""))
+            vars_[key] = var
+            ttk.Entry(row, textvariable=var, width=52).pack(
+                side="left", fill="x", expand=True)
+
+        def save():
+            data = {k: v.get().strip() for k, v in vars_.items()}
+            data["gia"] = logic.parse_money(data["gia"])
+            try:
+                data["ton_kho"] = int(float(data["ton_kho"] or 0))
+            except ValueError:
+                data["ton_kho"] = 0
+            self.db.update("products", product["id"], data)
+            dialog.destroy()
+            self.refresh()
+            self.app.refresh_dashboard()
+        ttk.Button(dialog, text="Lưu", command=save).pack(pady=10)
+
+    # ----- 3 thẻ -----
+    def copy_by_link(self):
+        dialog = tk.Toplevel(self)
+        dialog.title("Sao chép qua link")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(dialog, text="Dán link sản phẩm của bạn (mỗi dòng một "
+                               "link — Shopee/TikTok/Lazada/Tiki). App "
+                               "nhận diện sàn + mã từ URL và tạo bản nháp; "
+                               "không cào ảnh/mô tả của shop khác.",
+                  wraplength=520).pack(anchor="w", padx=10, pady=8)
+        text = tk.Text(dialog, width=72, height=8, wrap="word")
+        text.pack(fill="both", expand=True, padx=10)
+
+        def confirm(open_first=False):
+            links = [line.strip() for line in
+                     text.get("1.0", "end-1c").splitlines() if line.strip()]
+            if not links:
+                messagebox.showinfo("Chưa dán link",
+                                    "Hãy dán ít nhất một link.")
+                return
+            created = self.db.create_drafts_from_links(links)
+            dialog.destroy()
+            self.checked = {c["id"] for c in created}
+            self.refresh()
+            self.app.refresh_dashboard()
+            summary = "\n".join(
+                f"• {c['san']} — mã shop {c['shop_code'] or '—'}, "
+                f"mã SP {c['item_code'] or '—'}"
+                for c in created)
+            messagebox.showinfo(
+                "Đã tạo bản nháp",
+                f"Đã tạo {len(created)} bản nháp trong kho:\n{summary}\n\n"
+                "Bấm đúp từng dòng để bổ sung giá/kho/mô tả, hoặc nhập "
+                "file xuất của sàn ở tab Kho sản phẩm.")
+            if open_first and created:
+                open_url(created[0]["link"])
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+        ttk.Button(btns, text="Tạo bản nháp từ link",
+                   command=lambda: confirm(False)).pack(side="left", padx=6)
+        ttk.Button(btns, text="Tạo + mở link đầu để đối chiếu",
+                   command=lambda: confirm(True)).pack(side="left")
+
+    def copy_by_shop(self):
+        shops = self.db.list_all("shops", "id ASC")
+        if not shops:
+            messagebox.showinfo("Chưa có shop",
+                                "Hãy thêm shop ở tab Gian hàng trước.")
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("Sao chép qua shop")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        labels = [f"{s['id']} - {s['ten_shop']} ({s['san']})"
+                  for s in shops]
+        ttk.Label(dialog, text="Shop nguồn (của bạn):").grid(
+            row=0, column=0, sticky="w", padx=8, pady=6)
+        source_var = tk.StringVar(value=labels[0])
+        ttk.Combobox(dialog, textvariable=source_var, values=labels,
+                     width=38, state="readonly").grid(
+                         row=0, column=1, padx=8, pady=6)
+        ttk.Label(dialog, text="Sàn đích:").grid(
+            row=1, column=0, sticky="w", padx=8, pady=6)
+        platform_var = tk.StringVar(value="TikTok Shop")
+        ttk.Combobox(dialog, textvariable=platform_var,
+                     values=logic.PLATFORMS, width=38).grid(
+                         row=1, column=1, padx=8, pady=6)
+        ttk.Label(dialog, text="Shop đích:").grid(
+            row=2, column=0, sticky="w", padx=8, pady=6)
+        target_var = tk.StringVar(value="(không gắn shop)")
+        ttk.Combobox(dialog, textvariable=target_var,
+                     values=["(không gắn shop)"] + labels, width=38).grid(
+                         row=2, column=1, padx=8, pady=6)
+        only_checked = tk.BooleanVar(value=bool(self.checked))
+        ttk.Checkbutton(
+            dialog, variable=only_checked,
+            text="Chỉ nhân bản sản phẩm đang tích chọn ở bảng").grid(
+                row=3, column=0, columnspan=2, sticky="w", padx=8, pady=6)
+
+        def parse_label(label):
+            return int(label.split(" - ")[0]) \
+                if " - " in label else None
+
+        def confirm():
+            source_id = parse_label(source_var.get())
+            target_id = parse_label(target_var.get())
+            target = self.db.get("shops", target_id) if target_id else None
+            created = self.db.duplicate_shop_products(
+                source_id, platform_var.get(),
+                target["ten_shop"] if target else "", target_id,
+                product_ids=sorted(self.checked)
+                if only_checked.get() and self.checked else None)
+            dialog.destroy()
+            self.refresh()
+            self.app.refresh_dashboard()
+            messagebox.showinfo(
+                "Đã sao chép qua shop",
+                f"Đã tạo {len(created)} bản nháp ở sàn/shop đích.")
+
+        def import_then_copy():
+            path = filedialog.askopenfilename(
+                title="File CSV xuất từ Seller Centre của shop nguồn",
+                filetypes=[("CSV", "*.csv")])
+            if not path:
+                return
+            source = self.db.get("shops", parse_label(source_var.get()))
+            rows = logic.products_from_platform_csv(
+                Path(path).read_text(encoding="utf-8-sig"),
+                source["san"] if source else "Shopee")
+            ids = []
+            for row in rows:
+                row["shop_id"] = source["id"] if source else None
+                row["ten_shop"] = source["ten_shop"] if source else ""
+                ids.append(self.db.insert("products", row))
+            target_id = parse_label(target_var.get())
+            target = self.db.get("shops", target_id) if target_id else None
+            created = self.db.bulk_duplicate_products(
+                ids, platform_var.get(),
+                target["ten_shop"] if target else "", target_id)
+            dialog.destroy()
+            self.refresh()
+            self.app.refresh_dashboard()
+            messagebox.showinfo(
+                "Đã nhập + sao chép",
+                f"Nhập {len(ids)} sản phẩm từ file, tạo {len(created)} "
+                "bản nháp ở sàn/shop đích.")
+        btns = ttk.Frame(dialog)
+        btns.grid(row=4, column=0, columnspan=2, pady=10)
+        ttk.Button(btns, text="Nhân bản sang shop đích",
+                   command=confirm).pack(side="left", padx=6)
+        ttk.Button(btns, text="Nhập CSV của shop nguồn rồi nhân bản…",
+                   command=import_then_copy).pack(side="left")
+
+    def manage_versions(self):
+        product = self._selected_product()
+        if not product:
+            messagebox.showinfo(
+                "Chưa chọn sản phẩm",
+                "Hãy chọn một sản phẩm trong bảng để quản lý phiên bản.")
+            return
+        products_tab = self.app.tabs["Kho sản phẩm"]
+        products_tab.refresh()
+        if products_tab.tree.exists(str(product["id"])):
+            products_tab.tree.selection_set(str(product["id"]))
+            products_tab._on_select()
+        products_tab.product_versions()
+
+
 class BackupTab(ttk.Frame):
     def __init__(self, master, app):
         super().__init__(master, padding=12)
@@ -987,12 +2617,16 @@ class BackupTab(ttk.Frame):
                    command=self.sample).pack(side="left")
         ttk.Button(btns, text="Mở thư mục dữ liệu",
                    command=self.open_folder).pack(side="left", padx=8)
-        ttk.Label(self, text="An toàn: app chạy offline, không lưu mật "
-                             "khẩu/cookie/token/proxy của sàn, không tự "
-                             "đăng nhập, không seeding/nhắn tin hàng loạt, "
-                             "không tự đẩy sản phẩm/tạo Flash Sale/đăng "
-                             "bán. Mọi thao tác trên sàn do bạn tự xác nhận "
-                             "trên trang Seller Centre chính thức.",
+        ttk.Label(self, text="An toàn: app không đọc/lưu mật khẩu, không "
+                             "tự đăng nhập, không seeding/nhắn tin hàng "
+                             "loạt, không tự đẩy sản phẩm/tạo Flash "
+                             "Sale/đăng bán. Cửa sổ shop trong app dùng hồ "
+                             "sơ trình duyệt riêng của từng shop lưu trên "
+                             "máy bạn (thư mục profiles trong thư mục dữ "
+                             "liệu) — cookie đăng nhập chỉ nằm ở đó, xóa "
+                             "được ở tab Gian hàng. Mọi thao tác trên sàn "
+                             "do bạn tự xác nhận trên trang Seller Centre "
+                             "chính thức.",
                   wraplength=720).pack(anchor="w", pady=12)
 
     def refresh(self):
@@ -1067,8 +2701,14 @@ class DashboardTab(ttk.Frame):
             self.card_vars[key] = var
             ttk.Label(frame, textvariable=var,
                       font=("Segoe UI", 16, "bold")).pack()
-        ttk.Button(self, text="Làm mới số liệu",
-                   command=self.refresh).pack(anchor="w")
+        dash_btns = ttk.Frame(self)
+        dash_btns.pack(anchor="w")
+        ttk.Button(dash_btns, text="Làm mới số liệu",
+                   command=self.refresh).pack(side="left")
+        ttk.Button(dash_btns, text="Kiểm tra cập nhật",
+                   command=lambda: self.app.check_update(manual=True)).pack(
+                       side="left", padx=8)
+        ttk.Label(dash_btns, text=f"Phiên bản {VERSION}").pack(side="left")
         ttk.Label(self, text="Lịch đẩy sản phẩm sắp tới / tới hạn:",
                   font=("Segoe UI", 11, "bold")).pack(anchor="w",
                                                        pady=(14, 4))
@@ -1113,46 +2753,620 @@ class DashboardTab(ttk.Frame):
 
 
 class App(tk.Tk):
+    PLATFORM_COLORS = {
+        "Shopee": "#ee4d2d", "TikTok Shop": "#161823",
+        "Lazada": "#0f146d", "Tiki": "#1a94ff", "Zalo": "#0068ff",
+        "Khác": "#6b7280",
+    }
+    TAB_DEFS = [
+        ("Tổng quan", None),  # DashboardTab, gán riêng
+        ("Việc cần làm", TasksTab),
+        ("Gian hàng", ShopsTab),
+        ("Kho sản phẩm", ProductsTab),
+        ("Sao chép SP", CopyProductsTab),
+        ("Đẩy sản phẩm", BumpTab),
+        ("Flash Sale", FlashTab),
+        ("Khuyến mãi", PromotionsTab),
+        ("Đơn hàng", OrdersTab),
+        ("Khách & Tin nhắn", CustomersTab),
+        ("Trả lời đánh giá", ReviewTab),
+        ("Album ảnh", ImagesTab),
+        ("Ảnh sản phẩm", ImageToolsTab),
+        ("In đơn (PDF)", PrintFilesTab),
+        ("Báo cáo", ReportTab),
+        ("Remarketing", RemarketingTab),
+        ("Hỗ trợ dịch", TranslateTab),
+        ("Nhân viên", StaffTab),
+        ("Sao lưu", BackupTab),
+    ]
+
     def __init__(self, db=None):
         super().__init__()
         self.title(APP_TITLE)
-        self.geometry("1180x730")
-        self.minsize(960, 600)
+        self.geometry("1280x760")
+        self.minsize(1024, 600)
         try:
             self.option_add("*Font", ("Segoe UI", 10))
         except tk.TclError:
             pass
         self.db = db or Database()
         self._notified_due = set()
-        notebook = ttk.Notebook(self)
-        notebook.pack(fill="both", expand=True)
-        self.dashboard = DashboardTab(notebook, self)
-        notebook.add(self.dashboard, text="Tổng quan")
-        self.tabs = {}
-        for title, cls in [("Gian hàng", ShopsTab),
-                           ("Kho sản phẩm", ProductsTab),
-                           ("Đẩy sản phẩm", BumpTab),
-                           ("Flash Sale", FlashTab),
-                           ("Đơn hàng", OrdersTab),
-                           ("Khách & Tin nhắn", CustomersTab),
-                           ("Trả lời đánh giá", ReviewTab),
-                           ("Album ảnh", ImagesTab),
-                           ("Sao lưu", BackupTab)]:
-            tab = cls(notebook, self)
-            self.tabs[title] = tab
-            notebook.add(tab, text=title)
+        self.shop_processes = {}   # shop_id -> (Popen, thời điểm mở, shop)
+        self.current_staff = None  # None = chủ shop, toàn quyền
+        self._update_queue = queue.Queue()
+        self.selected_shop_id = None
+        self.shop_filter = "Tất cả"
+        self.current_tab = "Tổng quan"
         self.status = ttk.Label(self, text="", relief="sunken", anchor="w")
         self.status.pack(fill="x", side="bottom")
+        self._build_layout()
+        self.refresh_sidebar()
+        self.show_tab("Tổng quan")
+        if self.winfo_screenwidth() < 1400:
+            # Màn hình 13.3 inch: thu gọn cột tiện ích mặc định,
+            # bấm nút "Tiện ích" ở thanh trên để mở lại.
+            self._toggle_utilities()
         self.after(600, self.check_due_reminders)
+        self.after(2000, self._poll_shop_windows)
+        self.after(1500, lambda: self.check_update(manual=False))
+        if self.db.count("staff"):
+            self.after(300, lambda: self.login_dialog(startup=True))
         self.protocol("WM_DELETE_WINDOW", self._close)
+
+    # ----- bố cục cửa sổ chính -----
+    def _build_layout(self):
+        # Thanh trên cùng
+        top = ttk.Frame(self, padding=(10, 6))
+        top.pack(fill="x", side="top")
+        ttk.Label(top, text="GoSeller miễn phí",
+                  font=("Segoe UI", 15, "bold"),
+                  foreground="#ee4d2d").pack(side="left")
+        ttk.Label(top, text=f"  v{VERSION} — quản lý bán hàng đa kênh",
+                  foreground="#555555").pack(side="left")
+        for text, cmd in [
+                ("＋ Thêm shop", self._add_shop),
+                ("Mở tất cả shop", self._open_all_shops),
+                ("In đơn", lambda: self.show_tab("In đơn (PDF)")),
+                ("Kiểm tra cập nhật",
+                 lambda: self.check_update(manual=True)),
+                ("Cài đặt", lambda: self.show_tab("Sao lưu")),
+                ("Tiện ích ▸", self._toggle_utilities)]:
+            ttk.Button(top, text=text, command=cmd).pack(
+                side="right", padx=3)
+
+        main = ttk.Frame(self)
+        main.pack(fill="both", expand=True)
+        self._build_sidebar(main)
+        self._build_utilities(main)
+
+        center = ttk.Frame(main)
+        center.pack(side="left", fill="both", expand=True)
+        # Thanh tab các shop đang mở (cửa sổ riêng, bấm để đưa lên trước)
+        self.shop_tab_bar = ttk.Frame(center, padding=(6, 4))
+        self.shop_tab_bar.pack(fill="x")
+        ttk.Label(self.shop_tab_bar,
+                  text="Shop đang mở: (chưa có — bấm shop ở cột trái)"
+                  ).pack(side="left")
+        # Thanh tab quản lý (2 hàng nút, không tràn màn hình nhỏ)
+        self.tab_bar = ttk.Frame(center, padding=(4, 2))
+        self.tab_bar.pack(fill="x")
+        self.content = ttk.Frame(center)
+        self.content.pack(fill="both", expand=True)
+
+        self.dashboard = DashboardTab(self.content, self)
+        self.tabs = {"Tổng quan": self.dashboard}
+        for title, cls in self.TAB_DEFS[1:]:
+            self.tabs[title] = cls(self.content, self)
+        self.tab_buttons = {}
+        per_row = 9
+        for idx, (title, _cls) in enumerate(self.TAB_DEFS):
+            btn = ttk.Button(
+                self.tab_bar, text=title,
+                command=lambda t=title: self.show_tab(t))
+            btn.grid(row=idx // per_row, column=idx % per_row,
+                     sticky="ew", padx=1, pady=1)
+            self.tab_bar.columnconfigure(idx % per_row, weight=1)
+            self.tab_buttons[title] = btn
+
+    def _build_sidebar(self, main):
+        side = tk.Frame(main, bg="#23272e", width=232)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        self.sidebar = side
+        filters = tk.Frame(side, bg="#23272e")
+        filters.pack(fill="x", padx=6, pady=6)
+        self.filter_buttons = {}
+        for idx, platform in enumerate(
+                ["Tất cả", "Shopee", "TikTok Shop", "Lazada", "Tiki",
+                 "Zalo"]):
+            btn = tk.Button(
+                filters, text=platform.replace(" Shop", ""),
+                command=lambda p=platform: self._set_shop_filter(p),
+                bg="#ee4d2d" if platform == "Tất cả" else "#343a44",
+                fg="white", relief="flat", font=("Segoe UI", 8),
+                padx=4, pady=2)
+            btn.grid(row=idx // 3, column=idx % 3, sticky="ew",
+                     padx=2, pady=2)
+            filters.columnconfigure(idx % 3, weight=1)
+            self.filter_buttons[platform] = btn
+        canvas = tk.Canvas(side, bg="#23272e", highlightthickness=0)
+        scroll = ttk.Scrollbar(side, orient="vertical",
+                               command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.shop_list_frame = tk.Frame(canvas, bg="#23272e")
+        window_id = canvas.create_window(
+            (0, 0), window=self.shop_list_frame, anchor="nw")
+        self.shop_list_frame.bind(
+            "<Configure>",
+            lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind(
+            "<Configure>",
+            lambda e: canvas.itemconfigure(window_id, width=e.width))
+        self.sidebar_footer = tk.Label(
+            side, text="", bg="#1b1e24", fg="#cfd3da",
+            font=("Segoe UI", 9), anchor="w", padx=10, pady=6)
+        self.sidebar_footer.pack(fill="x", side="bottom")
+
+    def _build_utilities(self, main):
+        panel = ttk.LabelFrame(main, text="Tiện ích bổ sung", padding=8,
+                               width=208)
+        panel.pack(side="right", fill="y")
+        panel.pack_propagate(False)
+        self.utilities_panel = panel
+        self._utilities_visible = True
+        utilities = [
+            ("Quản lý Proxy", "Gian hàng",
+             "Proxy riêng theo shop (mặc định tắt)"),
+            ("Chia sẻ tài khoản shop", "Nhân viên",
+             "Phân quyền nhân viên, gán shop"),
+            ("Tạo ảnh Sizechart", "Ảnh sản phẩm",
+             "Ảnh bảng quy đổi kích cỡ"),
+            ("Chèn khung / nhãn ảnh", "Ảnh sản phẩm",
+             "Xử lý ảnh sản phẩm hàng loạt"),
+            ("Quét màn hình & Dịch", "Hỗ trợ dịch",
+             "Dịch Trung/Anh, Lens, dịch ảnh"),
+            ("In đơn hàng", "In đơn (PDF)",
+             "Quản lý file in, in hàng loạt"),
+            ("Sao chép sản phẩm đa sàn", "Sao chép SP",
+             "Nhân bản hàng loạt, CSV theo sàn"),
+            ("Remarketing khách cũ", "Remarketing",
+             "Chăm sóc khách cũ, gửi tay"),
+            ("Việc cần làm", "Việc cần làm",
+             "Đẩy SP, Flash Sale, đơn chờ, tồn kho"),
+            ("Báo cáo doanh thu", "Báo cáo",
+             "Theo ngày/shop/sàn, biểu đồ"),
+        ]
+        for title, tab, desc in utilities:
+            ttk.Button(panel, text=title,
+                       command=lambda t=tab: self.show_tab(t)).pack(
+                           fill="x", pady=(6, 0))
+            ttk.Label(panel, text=desc, wraplength=184,
+                      foreground="#666666",
+                      font=("Segoe UI", 8)).pack(anchor="w")
+
+    def _toggle_utilities(self):
+        if self._utilities_visible:
+            self.utilities_panel.pack_forget()
+        else:
+            self.utilities_panel.pack(side="right", fill="y")
+        self._utilities_visible = not self._utilities_visible
+
+    def show_tab(self, title):
+        if self.is_staff() and title in ("Sao lưu", "Nhân viên"):
+            messagebox.showwarning(
+                "Không có quyền",
+                "Tài khoản nhân viên không vào được mục này.")
+            return
+        for name, frame in self.tabs.items():
+            if name == title:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+        self.current_tab = title
+        for name, btn in self.tab_buttons.items():
+            btn.state(["pressed"] if name == title else ["!pressed"])
+        tab = self.tabs.get(title)
+        if tab is not None and hasattr(tab, "refresh"):
+            tab.refresh()
+
+    def _add_shop(self):
+        self.show_tab("Gian hàng")
+        self.tabs["Gian hàng"].clear_form()
+
+    def _open_all_shops(self):
+        shops = [s for s in self.db.list_all("shops", "id ASC")
+                 if s.get("trang_thai") == "Đang hoạt động"]
+        allowed = self.allowed_shop_ids()
+        if allowed is not None:
+            shops = [s for s in shops if s["id"] in allowed]
+        if not shops:
+            messagebox.showinfo("Chưa có shop",
+                                "Chưa có shop nào đang hoạt động.")
+            return
+        for shop in shops:
+            self.open_shop_window(shop, quiet=True)
+        self.refresh_sidebar()
+
+    def _set_shop_filter(self, platform):
+        self.shop_filter = platform
+        for name, btn in self.filter_buttons.items():
+            btn.configure(bg="#ee4d2d" if name == platform else "#343a44")
+        self.refresh_sidebar()
+
+    def refresh_sidebar(self):
+        for child in self.shop_list_frame.winfo_children():
+            child.destroy()
+        shops = self.db.list_all("shops", "id ASC")
+        allowed = self.allowed_shop_ids()
+        if allowed is not None:
+            shops = [s for s in shops if s["id"] in allowed]
+        total = len(shops)
+        if self.shop_filter != "Tất cả":
+            shops = [s for s in shops if s.get("san") == self.shop_filter]
+        badges = {}
+        for task in self.db.task_list():
+            if task.get("shop_id"):
+                badges[task["shop_id"]] = badges.get(task["shop_id"], 0) + 1
+        if not shops:
+            tk.Label(self.shop_list_frame,
+                     text="Chưa có shop nào.\nBấm ＋ Thêm shop ở trên.",
+                     bg="#23272e", fg="#cfd3da", justify="left",
+                     padx=10, pady=10).pack(anchor="w")
+        for shop in shops:
+            is_open = self.shop_is_open(shop["id"])
+            badge = badges.get(shop["id"], 0)
+            color = self.PLATFORM_COLORS.get(shop.get("san"), "#6b7280")
+            selected = shop["id"] == self.selected_shop_id
+            text = (f"{'🟢' if is_open else '⚪'} {shop.get('san', '')} · "
+                    f"{shop.get('ten_shop', '')}"
+                    + (f"   [{badge} việc]" if badge else ""))
+            btn = tk.Button(
+                self.shop_list_frame, text=text, anchor="w",
+                justify="left", wraplength=204,
+                bg="#ee4d2d" if selected else "#2b3038",
+                fg="white", relief="flat", font=("Segoe UI", 9),
+                padx=8, pady=7,
+                command=lambda s=shop: self._sidebar_shop_click(s))
+            btn.pack(fill="x", padx=4, pady=2)
+            # Vạch màu theo sàn ở mép trái nút.
+            btn.configure(highlightbackground=color, highlightthickness=2)
+            btn.bind("<Button-3>",
+                     lambda e, s=shop: self._shop_context_menu(e, s))
+        self.sidebar_footer.configure(text=f"{total} tài khoản")
+        self._refresh_shop_tab_bar()
+
+    def _sidebar_shop_click(self, shop):
+        self.selected_shop_id = shop["id"]
+        if self.shop_is_open(shop["id"]):
+            self.focus_shop_window(shop)
+        else:
+            self.open_shop_window(shop)
+        self.refresh_sidebar()
+
+    def _shop_context_menu(self, event, shop):
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="Mở shop trong app",
+                         command=lambda: self._sidebar_shop_click(shop))
+        menu.add_command(label="Mở trang đơn hàng",
+                         command=lambda: self._open_shop_page(
+                             shop, "don_hang"))
+        menu.add_command(label="Mở trang sản phẩm",
+                         command=lambda: self._open_shop_page(
+                             shop, "san_pham"))
+        menu.add_command(label="Mở trang chat",
+                         command=lambda: self._open_shop_page(shop, "chat"))
+        menu.add_separator()
+        menu.add_command(label="Sửa shop", command=lambda: self._edit_shop(
+            shop))
+        menu.add_command(label="Đóng cửa sổ shop",
+                         command=lambda: self.close_shop_window(shop["id"]))
+        menu.add_command(label="Xóa hồ sơ đăng nhập",
+                         command=lambda: self._delete_shop_profile(shop))
+        menu.add_command(label="Xóa shop",
+                         command=lambda: self._delete_shop(shop))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _open_shop_page(self, shop, page):
+        url = logic.shop_deep_link(shop, page)
+        if url:
+            open_url(url)
+
+    def _edit_shop(self, shop):
+        self.show_tab("Gian hàng")
+        tab = self.tabs["Gian hàng"]
+        tab.refresh()
+        if tab.tree.exists(str(shop["id"])):
+            tab.tree.selection_set(str(shop["id"]))
+            tab._on_select()
+
+    def _delete_shop_profile(self, shop):
+        if self.shop_is_open(shop["id"]):
+            messagebox.showwarning(
+                "Cửa sổ đang mở",
+                "Hãy đóng cửa sổ của shop này trước khi xóa hồ sơ.")
+            return
+        if messagebox.askyesno(
+                "Xóa hồ sơ đăng nhập?",
+                f"Xóa hồ sơ đăng nhập của '{shop['ten_shop']}'? "
+                "Lần mở sau phải đăng nhập lại."):
+            shop_browser.delete_shop_profile(shop["id"])
+            messagebox.showinfo("Đã xóa", "Đã xóa hồ sơ đăng nhập.")
+
+    def _delete_shop(self, shop):
+        if self.is_staff():
+            messagebox.showwarning(
+                "Không có quyền",
+                "Tài khoản nhân viên không được xóa shop.")
+            return
+        if messagebox.askyesno(
+                "Xóa shop?",
+                f"Xóa shop '{shop['ten_shop']}' khỏi danh sách? "
+                "Dữ liệu sản phẩm/đơn đã ghi vẫn giữ nguyên."):
+            self.close_shop_window(shop["id"])
+            self.db.delete("shops", shop["id"])
+            self.refresh_all()
+
+    def _refresh_shop_tab_bar(self):
+        for child in self.shop_tab_bar.winfo_children():
+            child.destroy()
+        open_shops = [shop for shop_id, (_p, _t, shop)
+                      in self.shop_processes.items()
+                      if self.shop_is_open(shop_id)]
+        if not open_shops:
+            ttk.Label(self.shop_tab_bar,
+                      text="Shop đang mở: (chưa có — bấm shop ở cột trái; "
+                           "mỗi shop là một cửa sổ riêng)").pack(
+                               side="left")
+            return
+        ttk.Label(self.shop_tab_bar, text="Shop đang mở:").pack(
+            side="left", padx=(0, 4))
+        for shop in open_shops:
+            ttk.Button(
+                self.shop_tab_bar,
+                text=f"🟢 {shop.get('ten_shop', '')}",
+                command=lambda s=shop: self.focus_shop_window(s)).pack(
+                    side="left", padx=2)
+            ttk.Button(
+                self.shop_tab_bar, text="✕", width=3,
+                command=lambda sid=shop["id"]: (
+                    self.close_shop_window(sid),
+                    self.after(400, self.refresh_sidebar))).pack(
+                        side="left", padx=(0, 6))
+
+    def focus_shop_window(self, shop):
+        """Đưa cửa sổ shop lên trước (Windows); không được thì báo nhẹ."""
+        if sys.platform.startswith("win"):
+            try:
+                import ctypes
+
+                title = f"{shop.get('ten_shop', 'Shop')} — " \
+                        f"{shop.get('san', '')}"
+                hwnd = ctypes.windll.user32.FindWindowW(None, title)
+                if hwnd:
+                    ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                    ctypes.windll.user32.SetForegroundWindow(hwnd)
+                    return
+            except Exception:
+                pass
+        self.status.configure(
+            text=f"Cửa sổ shop '{shop.get('ten_shop', '')}' đang mở "
+                 "(xem trên thanh tác vụ Windows).")
+
+
+    # ----- phân quyền nhân viên cục bộ -----
+    def is_staff(self) -> bool:
+        return bool(self.current_staff
+                    and self.current_staff.get("vai_tro") == "Nhân viên")
+
+    def allowed_shop_ids(self):
+        """None = thấy tất cả (chủ shop); list = shop nhân viên được gán."""
+        if not self.is_staff():
+            return None
+        return self.db.staff_shop_ids(self.current_staff["id"])
+
+    def apply_permissions(self):
+        staff = self.is_staff()
+        for title in ("Sao lưu", "Nhân viên"):
+            btn = self.tab_buttons.get(title)
+            if btn is not None:
+                btn.configure(state="disabled" if staff else "normal")
+        if staff and self.current_tab in ("Sao lưu", "Nhân viên"):
+            self.show_tab("Tổng quan")
+        who = self.current_staff["ten"] if self.current_staff \
+            else "Chủ shop"
+        self.status.configure(text=f"Đang dùng: {who}.")
+        self.refresh_all()
+
+    def login_dialog(self, startup=False):
+        staff_rows = self.db.list_all("staff", "id ASC")
+        if not staff_rows:
+            if not startup:
+                messagebox.showinfo(
+                    "Chưa có tài khoản",
+                    "Chưa tạo tài khoản nhân viên/chủ shop nào. "
+                    "Vào tab Nhân viên để tạo.")
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("Đăng nhập GoSeller miễn phí")
+        dialog.transient(self)
+        dialog.grab_set()
+        ttk.Label(dialog, text="Chọn tài khoản và nhập mã PIN:").pack(
+            anchor="w", padx=12, pady=8)
+        labels = [f"{r['id']} - {r['ten']} ({r['vai_tro']})"
+                  for r in staff_rows]
+        account_var = tk.StringVar(value=labels[0])
+        ttk.Combobox(dialog, textvariable=account_var, values=labels,
+                     width=36, state="readonly").pack(padx=12, pady=4)
+        pin_var = tk.StringVar()
+        pin_entry = ttk.Entry(dialog, textvariable=pin_var, show="•",
+                              width=36)
+        pin_entry.pack(padx=12, pady=4)
+        pin_entry.focus_set()
+
+        def confirm():
+            staff_id = int(account_var.get().split(" - ")[0])
+            if not self.db.verify_staff_pin(staff_id, pin_var.get()):
+                messagebox.showwarning("Sai mã PIN",
+                                       "Mã PIN không đúng, thử lại.")
+                pin_var.set("")
+                return
+            self.current_staff = self.db.get("staff", staff_id)
+            dialog.destroy()
+            self.apply_permissions()
+            messagebox.showinfo(
+                "Đã đăng nhập",
+                f"Xin chào {self.current_staff['ten']} "
+                f"({self.current_staff['vai_tro']}).")
+
+        def cancel():
+            dialog.destroy()
+            if startup and self.current_staff is None and any(
+                    r["vai_tro"] == "Chủ shop" for r in staff_rows):
+                # Đã đặt PIN chủ shop thì không vào app khi chưa đăng nhập.
+                self.destroy()
+
+        btns = ttk.Frame(dialog)
+        btns.pack(pady=10)
+        ttk.Button(btns, text="Đăng nhập", command=confirm).pack(
+            side="left", padx=6)
+        ttk.Button(btns, text="Hủy", command=cancel).pack(side="left")
+        dialog.bind("<Return>", lambda _e: confirm())
+
+    # ----- cửa sổ shop trong app (v2) -----
+    def shop_is_open(self, shop_id) -> bool:
+        entry = self.shop_processes.get(shop_id)
+        return bool(entry and entry[0].poll() is None)
+
+    def open_shop_window(self, shop, quiet=False):
+        allowed = self.allowed_shop_ids()
+        if allowed is not None and shop["id"] not in allowed:
+            if not quiet:
+                messagebox.showwarning(
+                    "Không được gán shop này",
+                    "Tài khoản nhân viên của bạn chưa được gán shop này.")
+            return
+        if self.shop_is_open(shop["id"]):
+            if not quiet:
+                messagebox.showinfo(
+                    "Đang mở",
+                    f"Cửa sổ shop '{shop['ten_shop']}' đang mở rồi.")
+            return
+        if not logic.shop_start_url(shop):
+            if not quiet:
+                messagebox.showinfo(
+                    "Chưa có link",
+                    "Hãy nhập link Seller Centre cho shop này trước.")
+            return
+        try:
+            proc = shop_browser.launch_shop_browser(shop)
+        except Exception as exc:  # noqa: BLE001
+            self._shop_browser_fallback(shop, str(exc))
+            return
+        self.shop_processes[shop["id"]] = (proc, time.monotonic(), shop)
+        self._refresh_shops_tab()
+        self.status.configure(
+            text=f"Đã mở cửa sổ shop '{shop['ten_shop']}' — đăng nhập một "
+                 "lần, lần sau mở là vào thẳng.")
+
+    def close_shop_window(self, shop_id) -> bool:
+        entry = self.shop_processes.get(shop_id)
+        if not entry or entry[0].poll() is not None:
+            return False
+        entry[0].terminate()
+        return True
+
+    def _refresh_shops_tab(self):
+        tab = self.tabs.get("Gian hàng")
+        if tab is not None:
+            selected = tab.tree.selection()
+            tab.refresh()
+            for iid in selected:
+                if tab.tree.exists(iid):
+                    tab.tree.selection_add(iid)
+
+    def _shop_browser_fallback(self, shop, reason=""):
+        url = logic.shop_start_url(shop)
+        if url:
+            open_url(url)
+        messagebox.showwarning(
+            "Mở bằng trình duyệt ngoài",
+            "Máy chưa có thành phần WebView2 để mở shop trong app"
+            + (f" ({reason})" if reason else "")
+            + ". App đã mở Seller Centre bằng trình duyệt mặc định thay "
+              "thế.\n\nWindows 10/11 thường đã có WebView2; nếu thiếu, "
+              "tải WebView2 Runtime chính thức của Microsoft tại:\n"
+            + shop_browser.WEBVIEW2_DOWNLOAD_URL)
+
+    def _poll_shop_windows(self):
+        changed = False
+        for shop_id, (proc, started, shop) in list(
+                self.shop_processes.items()):
+            code = proc.poll()
+            if code is None:
+                continue
+            del self.shop_processes[shop_id]
+            changed = True
+            if code == shop_browser.EXIT_WEBVIEW_UNAVAILABLE:
+                self._shop_browser_fallback(shop)
+        if changed:
+            self._refresh_shops_tab()
+            self.refresh_sidebar()
+        self.after(2000, self._poll_shop_windows)
+
+    # ----- kiểm tra cập nhật (repo GitHub của người dùng) -----
+    def check_update(self, manual=False):
+        def worker():
+            if manual:
+                try:
+                    info = update_check.fetch_latest_release(VERSION)
+                    self._update_queue.put((manual, info, ""))
+                except Exception as exc:  # noqa: BLE001
+                    self._update_queue.put((manual, None, str(exc)))
+            else:
+                info = update_check.check_for_update(VERSION)
+                self._update_queue.put((manual, info, ""))
+        threading.Thread(target=worker, daemon=True).start()
+        self.after(400, self._poll_update_result)
+
+    def _poll_update_result(self):
+        try:
+            manual, info, error = self._update_queue.get_nowait()
+        except queue.Empty:
+            self.after(400, self._poll_update_result)
+            return
+        if error:
+            if manual:
+                messagebox.showwarning(
+                    "Chưa kiểm tra được cập nhật",
+                    "Không kết nối được tới GitHub (máy có thể đang "
+                    f"offline).\n{error}")
+            return
+        if not info:
+            return  # kiểm tra yên lặng lúc mở app, offline thì bỏ qua
+        if info["is_newer"]:
+            if messagebox.askyesno(
+                    "Có bản mới",
+                    f"Đã có GoSeller miễn phí {info['latest']} "
+                    f"(bạn đang dùng {VERSION}).\n"
+                    "Mở trang tải bản mới? Dữ liệu của bạn được giữ "
+                    "nguyên khi cài đè."):
+                open_url(info["download_url"] or info["page_url"])
+        elif manual:
+            messagebox.showinfo(
+                "Đã mới nhất",
+                f"Bạn đang dùng phiên bản mới nhất ({VERSION}).")
 
     def refresh_dashboard(self):
         self.dashboard.refresh()
+        self.refresh_sidebar()
 
     def refresh_all(self):
         self.dashboard.refresh()
         for tab in self.tabs.values():
             tab.refresh()
+        self.refresh_sidebar()
 
     def check_due_reminders(self):
         due = self.db.due_bumps()
@@ -1178,6 +3392,10 @@ class App(tk.Tk):
         self.after(60_000, self.check_due_reminders)
 
     def _close(self):
+        # Đóng app chính thì đóng luôn các cửa sổ shop đang mở.
+        for proc, _started, _shop in list(self.shop_processes.values()):
+            if proc.poll() is None:
+                proc.terminate()
         self.db.close()
         self.destroy()
 
