@@ -115,6 +115,16 @@ Dữ liệu lưu ngay trên máy của bạn tại:
   **AI viết lại (Groq)** + **Kiểm tra trùng lặp**; tab Hỗ trợ dịch có
   **AI dịch bằng Groq**): xem mục riêng bên dưới.
 
+## Mới ở v2.2.1 — sửa lỗi chứng chỉ SSL khi kiểm tra cập nhật
+
+Máy Windows thiếu hoặc hết hạn chứng chỉ gốc trong kho hệ thống từng
+báo lỗi `CERTIFICATE_VERIFY_FAILED` khi app kiểm tra cập nhật trên
+GitHub (và có thể cả khi gọi AI Groq). Từ v2.2.1, app đóng gói kèm bộ
+chứng chỉ gốc **certifi** và dùng nó để xác thực mọi kết nối HTTPS
+(GitHub, Groq) — vẫn xác thực đầy đủ, không tắt kiểm tra chứng chỉ.
+Nếu vẫn lỗi, hộp thoại sẽ hướng dẫn kiểm tra ngày/giờ hệ thống và
+phần mềm diệt virus/tường lửa có đang can thiệp HTTPS hay không.
+
 ## Mới ở v2.2.0 — phân bố giao diện cửa sổ chính
 
 Bố cục được sắp xếp lại theo cách làm việc quen thuộc của phần mềm quản
@@ -266,7 +276,7 @@ mở đúng trang/shop, thông tin/checklist điền sẵn, bạn bấm xác nh�
 
 ## Cài đặt (khi đã có file bộ cài)
 
-1. Tải `GoSellerMienPhi-Setup-2.2.0.exe` từ GitHub Release / artifact.
+1. Tải `GoSellerMienPhi-Setup-2.2.1.exe` từ GitHub Release / artifact.
 2. Chạy file — cài cho người dùng hiện tại, **không cần quyền admin**,
    tự tạo biểu tượng **GoSeller miễn phí** ngoài Desktop (không có ô chọn).
 3. Mở app từ biểu tượng Desktop. Lần đầu có thể vào tab **Sao lưu →
@@ -289,7 +299,7 @@ Máy build hiện tại không phải Windows nên **chưa có file .exe**; bộ
 3. Vào tab **Actions** của repo → workflow **Build Windows installer** →
    **Run workflow** (tích "Tạo GitHub Release" nếu muốn có trang tải),
    hoặc đẩy tag `v2.0.0` để tự tạo Release.
-4. Tải `GoSellerMienPhi-Setup-2.2.0.exe` từ Release/artifact về cài.
+4. Tải `GoSellerMienPhi-Setup-2.2.1.exe` từ Release/artifact về cài.
 
 ## Chạy thử từ mã nguồn (dev)
 
@@ -325,7 +335,7 @@ Sau đó cài [Inno Setup 6](https://jrsoftware.org/isinfo.php) và chạy:
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-Kết quả: `installer\GoSellerMienPhi-Setup-2.2.0.exe`.
+Kết quả: `installer\GoSellerMienPhi-Setup-2.2.1.exe`.
 
 ## Cấu trúc
 
@@ -344,5 +354,5 @@ tools/make_icon.py                   tạo assets/icon.ico
 goseller.spec                        PyInstaller (onefile, không console)
 installer.iss                        Inno Setup (Desktop icon luôn tạo)
 .github/workflows/build-windows.yml  build + Release trên GitHub Actions
-VERSION / version_info.txt           phiên bản 2.2.0
+VERSION / version_info.txt           phiên bản 2.2.1
 ```

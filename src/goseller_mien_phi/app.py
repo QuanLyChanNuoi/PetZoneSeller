@@ -24,11 +24,11 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import (ai_assist, groq_ai, image_tools, logic, shop_browser,
-               update_check)
+from . import (ai_assist, groq_ai, image_tools, logic, net_ssl,
+               shop_browser, update_check)
 from .db import Database, default_data_dir
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 APP_TITLE = f"GoSeller miễn phí {VERSION} — Quản lý bán hàng đa kênh"
 
 
@@ -5952,7 +5952,7 @@ class App(tk.Tk):
                     info = update_check.fetch_latest_release(VERSION)
                     self._update_queue.put((manual, info, ""))
                 except Exception as exc:  # noqa: BLE001
-                    self._update_queue.put((manual, None, str(exc)))
+                    self._update_queue.put((manual, None, exc))
             else:
                 info = update_check.check_for_update(VERSION)
                 self._update_queue.put((manual, info, ""))
@@ -5967,10 +5967,14 @@ class App(tk.Tk):
             return
         if error:
             if manual:
+                # Hộp thoại chỉ hiện hướng dẫn dễ hiểu; chi tiết kỹ
+                # thuật ngắn nằm ở thanh trạng thái.
+                self.status.configure(
+                    text="Kiểm tra cập nhật chưa được: "
+                         + net_ssl.short_detail(error))
                 messagebox.showwarning(
                     "Chưa kiểm tra được cập nhật",
-                    "Không kết nối được tới GitHub (máy có thể đang "
-                    f"offline).\n{error}")
+                    net_ssl.friendly_network_error(error, "GitHub"))
             return
         if not info:
             return  # kiểm tra yên lặng lúc mở app, offline thì bỏ qua

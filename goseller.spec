@@ -20,6 +20,16 @@ try:
         "webview")
 except Exception:
     pass
+# Bộ chứng chỉ gốc certifi (cacert.pem): máy Windows thiếu/hết hạn CA
+# hệ thống vẫn xác thực được HTTPS tới GitHub/Groq (v2.2.1). Thiếu
+# certifi lúc build thì app quay về CA hệ thống, không tắt TLS verify.
+try:
+    _cert_datas, _cert_binaries, _cert_hidden = collect_all("certifi")
+    _webview_datas += _cert_datas
+    _webview_binaries += _cert_binaries
+    _webview_hidden += _cert_hidden
+except Exception:
+    pass
 # Cầu nối .NET của pywebview trên Windows (pythonnet/clr_loader).
 for _pkg in ("clr_loader", "pythonnet"):
     try:
@@ -38,6 +48,7 @@ a = Analysis(
     hiddenimports=_webview_hidden + [
         "webview.platforms.edgechromium",
         "PIL.ImageTk",
+        "certifi",
     ],
     hookspath=[],
     hooksconfig={},

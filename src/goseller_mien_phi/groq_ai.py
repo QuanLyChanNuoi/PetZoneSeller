@@ -14,7 +14,9 @@ Ranh giới cứng:
   chống gian lận của sàn — nội dung AI tạo ra phải được người dùng kiểm
   tra trước khi tự đăng qua Seller Centre chính thức.
 
-Chỉ dùng thư viện chuẩn (urllib + ctypes) — không thêm dependency.
+Dùng urllib + ctypes của thư viện chuẩn; TLS xác thực bằng bộ chứng
+chỉ gốc certifi đóng kèm app (xem net_ssl.py), không tắt kiểm tra
+chứng chỉ.
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import net_ssl
 from .db import default_data_dir
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -255,11 +258,17 @@ def _default_transport(url, headers, body: bytes, timeout: float):
     request = urllib.request.Request(url, data=body, headers=headers,
                                      method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
+        with urllib.request.urlopen(
+                request, timeout=timeout,
+                context=net_ssl.ssl_context()) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        if net_ssl.is_ssl_error(exc):
+            raise GroqError(
+                net_ssl.friendly_network_error(exc, "Groq"),
+                kind="ssl") from exc
         raise GroqError(
             "Không kết nối được tới Groq (mất mạng hoặc máy chủ bận). "
             "Kiểm tra Internet rồi thử lại.", kind="offline") from exc

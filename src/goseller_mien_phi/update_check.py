@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import urllib.request
 
-from . import logic
+from . import logic, net_ssl
 
 
 def fetch_latest_release(current_version: str, timeout: float = 6.0,
@@ -22,8 +22,14 @@ def fetch_latest_release(current_version: str, timeout: float = 6.0,
         logic.UPDATE_API_URL,
         headers={"Accept": "application/vnd.github+json",
                  "User-Agent": "GoSellerMienPhi"})
-    open_fn = opener or urllib.request.urlopen
-    with open_fn(request, timeout=timeout) as response:
+    if opener is not None:
+        response_ctx = opener(request, timeout=timeout)
+    else:
+        # CA certifi đóng kèm app: máy thiếu/hết hạn chứng chỉ gốc
+        # hệ thống vẫn xác thực được GitHub (không tắt TLS verify).
+        response_ctx = urllib.request.urlopen(
+            request, timeout=timeout, context=net_ssl.ssl_context())
+    with response_ctx as response:
         payload = json.loads(response.read().decode("utf-8"))
     return logic.parse_latest_release(payload, current_version)
 
