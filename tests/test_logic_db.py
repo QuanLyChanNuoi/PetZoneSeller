@@ -171,7 +171,7 @@ class DatabaseTest(unittest.TestCase):
         self.db.seed_sample_data()
         backup = self.db.backup_json()
         data = json.loads(backup)
-        self.assertEqual(data["app"], "GoSellerMienPhi")
+        self.assertEqual(data["app"], "PetZoneSeller")
         other = Database(Path(self.tmp.name) / "restore.db")
         try:
             counts = other.restore_json(backup)

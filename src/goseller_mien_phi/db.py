@@ -1,8 +1,12 @@
-"""SQLite lưu trữ cục bộ cho GoSeller miễn phí (chạy offline).
+"""SQLite lưu trữ cục bộ cho PetZoneSeller (chạy offline).
 
 Dữ liệu nằm trên máy người dùng:
-- Bản đóng gói (PyInstaller): %APPDATA%\\GoSellerMienPhi\\data.db
-- Bản dev: data.db ở thư mục gốc dự án (hoặc $GOSELLER_DATA_DIR).
+- Bản đóng gói (PyInstaller): %APPDATA%\\PetZoneSeller\\data.db
+  (lần chạy đầu sau khi đổi tên, dữ liệu/hồ sơ shop/khóa Groq ở thư
+  mục cũ %APPDATA%\\GoSellerMienPhi\\ được sao chép sang, không xóa
+  thư mục cũ).
+- Bản dev: data.db ở thư mục gốc dự án (hoặc $PETZONESELLER_DATA_DIR;
+  biến cũ $GOSELLER_DATA_DIR vẫn được nhận).
 
 Không có trường mật khẩu/cookie/token/proxy ở bất kỳ bảng nào.
 """
@@ -13,6 +17,7 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import sys
 from datetime import datetime
@@ -20,7 +25,11 @@ from pathlib import Path
 
 from . import logic
 
-APP_DIR_NAME = "GoSellerMienPhi"
+APP_NAME = "PetZoneSeller"
+APP_DIR_NAME = "PetZoneSeller"
+# Tên thư mục dữ liệu của các bản trước v2.3.0 (chỉ để chuyển dữ liệu
+# sang tên mới, không còn dùng cho dữ liệu mới).
+LEGACY_APP_DIR_NAME = "GoSellerMienPhi"
 
 TABLES = {
     "shops": ["san", "ten_shop", "link_seller_centre", "trang_thai", "ghi_chu",
@@ -248,15 +257,66 @@ DEFAULT_REVIEW_TEMPLATES = {
 }
 
 
+def _copy_missing(src: Path, dst: Path, copied: list) -> None:
+    """Sao chép src -> dst nếu dst chưa có (hoặc file rỗng); không
+    ghi đè dữ liệu mới, không xóa nguồn. Lỗi từng file (vd hồ sơ
+    trình duyệt đang bị khóa) thì bỏ qua file đó, không chặn app."""
+    try:
+        if src.is_dir():
+            dst.mkdir(parents=True, exist_ok=True)
+            for child in sorted(src.iterdir()):
+                _copy_missing(child, dst / child.name, copied)
+        elif src.is_file():
+            if dst.exists() and dst.stat().st_size > 0:
+                return
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            copied.append(str(dst))
+    except OSError:
+        return
+
+
+def migrate_legacy_data_dir(new_dir, legacy_dir) -> list:
+    """Chuyển dữ liệu bản cũ (GoSellerMienPhi) sang PetZoneSeller.
+
+    Chỉ sao chép các mục còn thiếu ở thư mục mới: data.db (+wal/shm),
+    groq_key.bin và toàn bộ profiles/ (hồ sơ đăng nhập từng shop).
+    Không bao giờ xóa thư mục cũ, không ghi đè file đã có ở thư mục
+    mới. Trả về danh sách đường dẫn đã sao chép.
+    """
+    new_dir, legacy_dir = Path(new_dir), Path(legacy_dir)
+    copied: list = []
+    try:
+        if not legacy_dir.is_dir() or \
+                legacy_dir.resolve() == new_dir.resolve():
+            return copied
+    except OSError:
+        return copied
+    new_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("data.db", "data.db-wal", "data.db-shm",
+                 "groq_key.bin", "profiles"):
+        src = legacy_dir / name
+        if src.exists():
+            _copy_missing(src, new_dir / name, copied)
+    return copied
+
+
 def default_data_dir() -> Path:
-    override = os.environ.get("GOSELLER_DATA_DIR")
+    override = os.environ.get("PETZONESELLER_DATA_DIR") or \
+        os.environ.get("GOSELLER_DATA_DIR")
     if override:
         return Path(override)
     if getattr(sys, "frozen", False):
         appdata = os.environ.get("APPDATA")
         if appdata:
-            return Path(appdata) / APP_DIR_NAME
-        return Path.home() / f".{APP_DIR_NAME}"
+            new_dir = Path(appdata) / APP_DIR_NAME
+            migrate_legacy_data_dir(
+                new_dir, Path(appdata) / LEGACY_APP_DIR_NAME)
+            return new_dir
+        new_dir = Path.home() / f".{APP_DIR_NAME}"
+        migrate_legacy_data_dir(
+            new_dir, Path.home() / f".{LEGACY_APP_DIR_NAME}")
+        return new_dir
     # Dev: thư mục gốc dự án (3 cấp trên file này: src/goseller_mien_phi/db.py)
     return Path(__file__).resolve().parents[2]
 
@@ -463,7 +523,7 @@ class Database:
     # ---------- Sao lưu / khôi phục JSON ----------
     def backup_dict(self) -> dict:
         return {
-            "app": "GoSellerMienPhi",
+            "app": "PetZoneSeller",
             "version": 2,
             "exported_at": logic.to_iso(datetime.now()),
             "tables": {t: self.list_all(t, "id ASC") for t in TABLES},

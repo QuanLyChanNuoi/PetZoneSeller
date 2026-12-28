@@ -1,11 +1,12 @@
-# GoSeller miễn phí — bản cài đặt PC
+# PetZoneSeller — bản cài đặt PC
 
 Phần mềm quản lý bán hàng đa kênh **miễn phí**, mã nguồn và giao diện gốc
-(không sao chép GoSeller/Plus24h), chạy **offline** trên Windows.
+(mã nguồn/giao diện gốc, không sao chép phần mềm khác), chạy
+**offline** trên Windows.
 Dữ liệu lưu ngay trên máy của bạn tại:
 
 ```
-%APPDATA%\GoSellerMienPhi\data.db
+%APPDATA%\PetZoneSeller\data.db
 ```
 
 ## Tính năng
@@ -34,7 +35,7 @@ Dữ liệu lưu ngay trên máy của bạn tại:
   app** mở một cửa sổ trình duyệt riêng cho shop đó (như bản gốc gom
   nhiều gian hàng một màn hình), **Mở tất cả shop đang hoạt động** mở
   đồng thời nhiều shop. Mỗi shop có **hồ sơ đăng nhập riêng** tại
-  `%APPDATA%\GoSellerMienPhi\profiles\shop-<id>\`: bạn tự đăng nhập
+  `%APPDATA%\PetZoneSeller\profiles\shop-<id>\`: bạn tự đăng nhập
   trên trang Seller Centre chính thức **một lần**, lần sau mở là vào
   thẳng. Cột "Cửa sổ shop" cho biết shop nào đang mở; nút **Đóng cửa
   sổ shop** và **Xóa hồ sơ đăng nhập shop này** (xóa xong lần sau phải
@@ -114,6 +115,20 @@ Dữ liệu lưu ngay trên máy của bạn tại:
 - **AI Groq viết lại nội dung** (tùy chọn, tab "Sao chép SP" → nút
   **AI viết lại (Groq)** + **Kiểm tra trùng lặp**; tab Hỗ trợ dịch có
   **AI dịch bằng Groq**): xem mục riêng bên dưới.
+
+## Mới ở v2.3.0 — đổi tên thành PetZoneSeller
+
+Phần mềm đổi tên từ **GoSeller miễn phí** thành **PetZoneSeller**
+(cửa sổ, thanh trên, biểu tượng Desktop/Start Menu, tên file cài
+`PetZoneSeller-Setup-2.3.0.exe`), kèm bản sửa lỗi chứng chỉ SSL
+v2.2.1. **Dữ liệu được giữ nguyên khi cài đè:** bộ cài giữ cùng mã
+nhận diện (AppId) nên nâng cấp tại chỗ, lối tắt tên cũ tự được dọn;
+ở lần chạy đầu, app tự sao chép dữ liệu, hồ sơ đăng nhập từng shop
+và khóa Groq từ `%APPDATA%\GoSellerMienPhi\` sang
+`%APPDATA%\PetZoneSeller\` (chỉ sao chép mục còn thiếu, không ghi
+đè dữ liệu mới, không xóa thư mục cũ). Repo GitHub và địa chỉ kiểm
+tra cập nhật giữ nguyên tên cũ
+(`QuanLyChanNuoi/QuanLyChanNuoi-GoSellerMienPhi`).
 
 ## Mới ở v2.2.1 — sửa lỗi chứng chỉ SSL khi kiểm tra cập nhật
 
@@ -276,9 +291,9 @@ mở đúng trang/shop, thông tin/checklist điền sẵn, bạn bấm xác nh�
 
 ## Cài đặt (khi đã có file bộ cài)
 
-1. Tải `GoSellerMienPhi-Setup-2.2.1.exe` từ GitHub Release / artifact.
+1. Tải `PetZoneSeller-Setup-2.3.0.exe` từ GitHub Release / artifact.
 2. Chạy file — cài cho người dùng hiện tại, **không cần quyền admin**,
-   tự tạo biểu tượng **GoSeller miễn phí** ngoài Desktop (không có ô chọn).
+   tự tạo biểu tượng **PetZoneSeller** ngoài Desktop (không có ô chọn).
 3. Mở app từ biểu tượng Desktop. Lần đầu có thể vào tab **Sao lưu →
    Nạp dữ liệu mẫu** để xem thử, xóa khi dùng thật.
 
@@ -292,14 +307,15 @@ Máy build hiện tại không phải Windows nên **chưa có file .exe**; bộ
 được tạo tự động bằng GitHub Actions trên máy Windows của GitHub:
 
 1. Tạo **repo GitHub trống** (Private hoặc Public đều được), ví dụ
-   `QuanLyChanNuoi/GoSellerMienPhi`, và đưa repo vào danh sách repo
+   `QuanLyChanNuoi/QuanLyChanNuoi-GoSellerMienPhi` (repo giữ nguyên
+   tên cũ sau khi app đổi tên), và đưa repo vào danh sách repo
    Muse được phép truy cập (nếu dùng Muse GitHub App).
 2. Báo Muse tên repo và **duyệt đẩy code** — Muse sẽ đẩy toàn bộ thư mục
    này lên. (Muse không tự đẩy khi chưa được duyệt.)
 3. Vào tab **Actions** của repo → workflow **Build Windows installer** →
    **Run workflow** (tích "Tạo GitHub Release" nếu muốn có trang tải),
    hoặc đẩy tag `v2.0.0` để tự tạo Release.
-4. Tải `GoSellerMienPhi-Setup-2.2.1.exe` từ Release/artifact về cài.
+4. Tải `PetZoneSeller-Setup-2.3.0.exe` từ Release/artifact về cài.
 
 ## Chạy thử từ mã nguồn (dev)
 
@@ -308,7 +324,8 @@ python main.py
 ```
 
 Dữ liệu dev nằm ở `data.db` trong thư mục dự án (đặt biến môi trường
-`GOSELLER_DATA_DIR` để đổi chỗ). Gõ tiếng Việt VNI/Telex bằng bộ gõ
+`PETZONESELLER_DATA_DIR` để đổi chỗ (biến cũ
+`GOSELLER_DATA_DIR` vẫn được nhận)). Gõ tiếng Việt VNI/Telex bằng bộ gõ
 Windows bình thường — app dùng ô nhập Tkinter chuẩn, không can thiệp bộ gõ.
 
 ## Test
@@ -335,7 +352,7 @@ Sau đó cài [Inno Setup 6](https://jrsoftware.org/isinfo.php) và chạy:
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-Kết quả: `installer\GoSellerMienPhi-Setup-2.2.1.exe`.
+Kết quả: `installer\PetZoneSeller-Setup-2.3.0.exe`.
 
 ## Cấu trúc
 
@@ -354,5 +371,5 @@ tools/make_icon.py                   tạo assets/icon.ico
 goseller.spec                        PyInstaller (onefile, không console)
 installer.iss                        Inno Setup (Desktop icon luôn tạo)
 .github/workflows/build-windows.yml  build + Release trên GitHub Actions
-VERSION / version_info.txt           phiên bản 2.2.1
+VERSION / version_info.txt           phiên bản 2.3.0
 ```

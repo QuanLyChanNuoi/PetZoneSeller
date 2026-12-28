@@ -21,7 +21,7 @@ def fetch_latest_release(current_version: str, timeout: float = 6.0,
     request = urllib.request.Request(
         logic.UPDATE_API_URL,
         headers={"Accept": "application/vnd.github+json",
-                 "User-Agent": "GoSellerMienPhi"})
+                 "User-Agent": "PetZoneSeller"})
     if opener is not None:
         response_ctx = opener(request, timeout=timeout)
     else:

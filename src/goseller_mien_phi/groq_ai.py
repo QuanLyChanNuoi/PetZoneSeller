@@ -71,7 +71,7 @@ def _dpapi_protect(plain: bytes) -> bytes:
     blob_in = _DataBlob(len(plain), buf_in)
     blob_out = _DataBlob()
     if not crypt32.CryptProtectData(
-            ctypes.byref(blob_in), "GoSellerMienPhi Groq key", None, None,
+            ctypes.byref(blob_in), "PetZoneSeller Groq key", None, None,
             None, 0, ctypes.byref(blob_out)):
         raise OSError("CryptProtectData thất bại")
     try:
@@ -355,7 +355,7 @@ def chat_completion(api_key: str, messages: list[dict],
     body = json.dumps(body_dict).encode("utf-8")
     headers = {"Authorization": f"Bearer {api_key.strip()}",
                "Content-Type": "application/json",
-               "User-Agent": "GoSellerMienPhi"}
+               "User-Agent": "PetZoneSeller"}
     send = transport or _default_transport
     status, raw = send(GROQ_API_URL, headers, body, timeout)
     try:

@@ -1,6 +1,6 @@
-"""Tạo icon .ico gốc cho GoSeller miễn phí (không sao chép icon hãng nào).
+"""Tạo icon .ico gốc cho PetZoneSeller (không sao chép icon hãng nào).
 
-Thiết kế đơn giản: nền bo góc màu cam, túi mua sắm trắng + chữ G.
+Thiết kế đơn giản: nền bo góc màu cam, túi mua sắm trắng + chữ P.
 ICO nhiều kích thước: BMP/DIB cho cỡ < 256px, PNG chỉ ở 256px
 (đúng quy ước Windows để icon nét ở mọi cỡ).
 
@@ -45,9 +45,9 @@ def draw_icon(size: int) -> Image.Image:
     d.arc([int(s * 0.36), int(s * 0.16), int(s * 0.64), int(s * 0.46)],
           start=180, end=360, fill=(255, 255, 255, 255),
           width=max(2, int(s * 0.045)))
-    # Chữ G trên túi
+    # Chữ P trên túi
     font = _font(int(s * 0.34))
-    d.text((s / 2, s * 0.585), "G", font=font, anchor="mm",
+    d.text((s / 2, s * 0.585), "P", font=font, anchor="mm",
            fill=(238, 77, 45, 255))
     return img.resize((size, size), Image.LANCZOS)
 

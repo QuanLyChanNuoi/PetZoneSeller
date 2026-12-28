@@ -1,4 +1,4 @@
-"""Giao diện Tkinter tiếng Việt cho GoSeller miễn phí (bản PC).
+"""Giao diện Tkinter tiếng Việt cho PetZoneSeller (bản PC).
 
 Dữ liệu SQLite trên máy người dùng. App không đọc/lưu mật khẩu, không
 tự đăng nhập hay tự thao tác trên sàn — người dùng tự đăng nhập và tự
@@ -28,8 +28,8 @@ from . import (ai_assist, groq_ai, image_tools, logic, net_ssl,
                shop_browser, update_check)
 from .db import Database, default_data_dir
 
-VERSION = "2.2.1"
-APP_TITLE = f"GoSeller miễn phí {VERSION} — Quản lý bán hàng đa kênh"
+VERSION = "2.3.0"
+APP_TITLE = f"PetZoneSeller {VERSION} — Quản lý bán hàng đa kênh"
 
 
 class ToolTip:
@@ -2097,7 +2097,7 @@ class OrdersTab(CrudTab):
             return
         orders = [self.db.get("orders", int(iid)) for iid in sel]
         html_text = logic.packing_slips_html(orders)
-        out_dir = Path(tempfile.gettempdir()) / "GoSellerMienPhi"
+        out_dir = Path(tempfile.gettempdir()) / "PetZoneSeller"
         out_dir.mkdir(parents=True, exist_ok=True)
         path = out_dir / f"phieu-dong-goi-{datetime.now():%Y%m%d-%H%M%S}.html"
         path.write_text(html_text, encoding="utf-8")
@@ -4835,7 +4835,7 @@ class BackupTab(ttk.Frame):
         path = filedialog.asksaveasfilename(
             title="Sao lưu dữ liệu JSON", defaultextension=".json",
             filetypes=[("JSON", "*.json")],
-            initialfile=f"goseller-sao-luu-{datetime.now():%Y%m%d}.json")
+            initialfile=f"petzoneseller-sao-luu-{datetime.now():%Y%m%d}.json")
         if path:
             Path(path).write_text(self.db.backup_json(), encoding="utf-8")
             messagebox.showinfo("Đã sao lưu", f"Đã sao lưu:\n{path}")
@@ -4907,7 +4907,7 @@ class DashboardTab(ttk.Frame):
         ttk.Button(dash_btns, text="Kiểm tra cập nhật",
                    command=lambda: self.app.check_update(manual=True)).pack(
                        side="left", padx=8)
-        ttk.Label(dash_btns, text=f"Phiên bản {VERSION}").pack(side="left")
+        ttk.Label(dash_btns, text=f"PetZoneSeller · Phiên bản {VERSION}").pack(side="left")
         ttk.Label(self, text="Lịch đẩy sản phẩm sắp tới / tới hạn:",
                   font=("Segoe UI", 11, "bold")).pack(anchor="w",
                                                        pady=(14, 4))
@@ -5025,7 +5025,11 @@ class App(tk.Tk):
         self.status = tk.Label(
             footer, text="", bg="#f3f5f8", fg="#475467", anchor="w",
             font=("Segoe UI", 8), padx=10)
-        self.status.pack(fill="both", expand=True)
+        self.status.pack(side="left", fill="both", expand=True)
+        tk.Label(
+            footer, text=f"PetZoneSeller v{VERSION}", bg="#f3f5f8",
+            fg="#98a2b3", anchor="e", font=("Segoe UI", 8),
+            padx=10).pack(side="right", fill="y")
         self._build_layout()
         self.refresh_sidebar()
         self.show_tab("Tổng quan")
@@ -5095,10 +5099,10 @@ class App(tk.Tk):
         top.pack_propagate(False)
         brand = tk.Frame(top, bg=self.C["top"])
         brand.pack(side="left", padx=(12, 4))
-        tk.Label(brand, text="GoSeller", bg=self.C["top"],
+        tk.Label(brand, text="PetZone", bg=self.C["top"],
                  fg="#f05a28", font=("Segoe UI", 16, "bold")).pack(
                      side="left")
-        tk.Label(brand, text=" miễn phí", bg=self.C["top"],
+        tk.Label(brand, text="Seller", bg=self.C["top"],
                  fg=self.C["ink"], font=("Segoe UI", 13, "bold")).pack(
                      side="left")
         tk.Label(top, text=f"v{VERSION}", bg=self.C["top"],
@@ -5818,7 +5822,7 @@ class App(tk.Tk):
                     "Vào tab Nhân viên để tạo.")
             return
         dialog = tk.Toplevel(self)
-        dialog.title("Đăng nhập GoSeller miễn phí")
+        dialog.title("Đăng nhập PetZoneSeller")
         dialog.transient(self)
         dialog.grab_set()
         ttk.Label(dialog, text="Chọn tài khoản và nhập mã PIN:").pack(
@@ -5981,7 +5985,7 @@ class App(tk.Tk):
         if info["is_newer"]:
             if messagebox.askyesno(
                     "Có bản mới",
-                    f"Đã có GoSeller miễn phí {info['latest']} "
+                    f"Đã có PetZoneSeller {info['latest']} "
                     f"(bạn đang dùng {VERSION}).\n"
                     "Mở trang tải bản mới? Dữ liệu của bạn được giữ "
                     "nguyên khi cài đè."):
@@ -6019,7 +6023,7 @@ class App(tk.Tk):
                     "để đẩy, xong quay lại bấm 'Đã đẩy → hẹn +4 giờ'.")
         else:
             self.status.configure(
-                text="Sẵn sàng. Dữ liệu lưu trên máy của bạn, chạy offline.")
+                text="PetZoneSeller sẵn sàng. Dữ liệu lưu trên máy của bạn, chạy offline.")
             self._notified_due.clear()
         self.dashboard.refresh()
         self.after(60_000, self.check_due_reminders)

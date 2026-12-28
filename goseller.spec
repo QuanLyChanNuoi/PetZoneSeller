@@ -1,8 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec — GoSeller miễn phí (Windows, onefile, không console).
+"""PyInstaller spec — PetZoneSeller (Windows, onefile, không console).
 
 Build:  pyinstaller --noconfirm goseller.spec
-Kết quả: dist/GoSellerMienPhi.exe
+Kết quả: dist/PetZoneSeller.exe
 """
 import os
 
@@ -64,7 +64,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="GoSellerMienPhi",
+    name="PetZoneSeller",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

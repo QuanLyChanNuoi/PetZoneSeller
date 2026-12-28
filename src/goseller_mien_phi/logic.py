@@ -1,4 +1,4 @@
-"""Logic thuần (không GUI, không DB) cho GoSeller miễn phí.
+"""Logic thuần (không GUI, không DB) cho PetZoneSeller.
 
 Mọi hàm ở đây đều test được headless: tính % giảm Flash Sale, kiểm tra
 Flash Sale, hẹn giờ đẩy sản phẩm +4 giờ, điền biến mẫu tin nhắn,

@@ -4,7 +4,7 @@ Mỗi shop mở một tiến trình con riêng của chính app này
 (``--shop-browser``) chứa một cửa sổ pywebview (WebView2 trên Windows)
 với thư mục hồ sơ (profile) riêng:
 
-    %APPDATA%\\GoSellerMienPhi\\profiles\\shop-<id>\\
+    %APPDATA%\\PetZoneSeller\\profiles\\shop-<id>\\
 
 Người dùng TỰ đăng nhập trên trang Seller Centre chính thức trong cửa
 sổ đó. App không đọc, không lưu mật khẩu; cookie phiên đăng nhập do
