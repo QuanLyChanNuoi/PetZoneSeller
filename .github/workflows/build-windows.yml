@@ -1,0 +1,75 @@
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Tạo GitHub Release kèm file cài đặt"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Tag cho Release khi chạy tay (vd v1.0.0)"
+        type: string
+        default: "v1.0.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Cài Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cài công cụ build
+        run: python -m pip install --upgrade pip pyinstaller pillow
+
+      - name: Chạy test logic/DB
+        run: python -m unittest discover -s tests -v
+
+      - name: Tạo icon
+        run: python tools/make_icon.py
+
+      - name: Đóng gói exe bằng PyInstaller
+        run: pyinstaller --noconfirm goseller.spec
+
+      - name: Cài Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Tạo bộ cài đặt
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc installer.iss
+          Get-ChildItem installer
+
+      - name: Tải bộ cài lên artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GoSellerMienPhi-Setup
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Tạo Release (khi đẩy tag hoặc chọn khi chạy tay)
+        if: startsWith(github.ref, 'refs/tags/') || inputs.create_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          name: GoSeller miễn phí ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          files: installer/*.exe
+          body: |
+            Bản cài đặt PC **GoSeller miễn phí** (quản lý bán hàng đa kênh, chạy offline).
+
+            - Tải file `GoSellerMienPhi-Setup-*.exe` bên dưới và chạy để cài.
+            - Cài cho người dùng hiện tại, không cần quyền admin, tự tạo biểu tượng ngoài Desktop.
+            - Dữ liệu lưu trên máy tại `%APPDATA%\GoSellerMienPhi\data.db`.
+            - App không lưu mật khẩu/cookie/token của sàn; thao tác trên sàn do bạn tự xác nhận trên Seller Centre chính thức.
