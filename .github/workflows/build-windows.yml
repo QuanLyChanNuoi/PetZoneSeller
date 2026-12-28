@@ -10,7 +10,7 @@ on:
       release_tag:
         description: "Tag cho Release khi chạy tay (vd v1.0.0)"
         type: string
-        default: "v1.0.0"
+        default: "v2.0.0"
   push:
     tags:
       - "v*"
@@ -43,7 +43,7 @@ jobs:
           python-version: "3.12"
 
       - name: Cài công cụ build
-        run: python -m pip install --upgrade pip pyinstaller pillow
+        run: python -m pip install --upgrade pip pyinstaller pillow pywebview
 
       - name: Chạy test logic/DB
         run: python -m unittest discover -s tests -v
